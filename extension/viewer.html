@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>Lead Viewer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Outfit:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+  <div class="viewer-shell">
+    <header class="viewer-topbar card">
+      <div class="viewer-brand">
+        <div class="brand-mark">LS</div>
+        <div>
+          <div class="eyebrow">Export Viewer</div>
+          <h1>Lead Viewer</h1>
+          <p id="meta-text">Loading data...</p>
+        </div>
+      </div>
+
+      <div class="viewer-actions">
+        <div class="theme-switch" role="group" aria-label="Theme">
+          <button class="theme-btn" type="button" data-theme-choice="light">Light</button>
+          <button class="theme-btn" type="button" data-theme-choice="dark">Dark</button>
+        </div>
+        <input id="search-input" type="text" placeholder="Search name, city, email, phone...">
+        <button id="copy-btn" class="btn btn-secondary" type="button">Copy CSV</button>
+        <button id="download-btn" class="btn btn-primary" type="button">Download CSV</button>
+      </div>
+    </header>
+
+    <section class="kpi-grid">
+      <article class="mini-kpi card"><small>Total Rows</small><strong id="kpi-total">0</strong></article>
+      <article class="mini-kpi card"><small>Showing</small><strong id="kpi-showing">0</strong></article>
+      <article class="mini-kpi card"><small>Columns</small><strong id="kpi-columns">0</strong></article>
+      <article class="mini-kpi card"><small>Filename</small><strong id="kpi-file">-</strong></article>
+    </section>
+
+    <section class="table-panel card">
+      <div class="table-toolbar">
+        <span id="match-pill" class="soft-badge">0 matches</span>
+        <span class="hint">Click any heading to sort.</span>
+      </div>
+
+      <div id="state-message" class="state-message">Loading data...</div>
+      <div id="table-wrap" class="table-wrap hidden">
+        <table id="data-table">
+          <thead id="table-head"></thead>
+          <tbody id="table-body"></tbody>
+        </table>
+      </div>
+
+      <div id="pagination" class="pagination hidden"></div>
+    </section>
+  </div>
+
+  <script type="module" src="viewer/main.js"></script>
+</body>
+</html>

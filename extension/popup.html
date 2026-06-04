@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>LeadScraper Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Outfit:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="app-shell">
+    <section id="auth-screen" class="auth-screen">
+      <div class="brand-panel card premium">
+        <div class="brand-top">
+          <div class="brand-badge">Lead Operations</div>
+          <div class="theme-switch" role="group" aria-label="Theme">
+            <button id="theme-light-btn" class="theme-btn" type="button" data-theme-choice="light">Light</button>
+            <button id="theme-dark-btn" class="theme-btn" type="button" data-theme-choice="dark">Dark</button>
+          </div>
+        </div>
+
+        <div class="brand-content">
+          <div class="brand-lockup">
+            <div class="brand-mark">LS</div>
+            <div>
+              <h1>LeadScraper Console</h1>
+              <p class="brand-copy">Launch local lead campaigns, monitor jobs, save recurring schedules, and reopen exports from one cleaner workspace.</p>
+            </div>
+          </div>
+
+          <div class="health-ribbon">
+            <div class="status-chip status-chip-wide">
+              <span id="auth-server-dot" class="live-dot"></span>
+              <span id="auth-server-status">Checking server...</span>
+            </div>
+            <div class="status-chip compact"><strong id="auth-db-status">-</strong><small>SQLite</small></div>
+            <div class="status-chip compact"><strong id="auth-proxy-status">-</strong><small>Proxies</small></div>
+          </div>
+
+          <div class="value-grid">
+            <article class="value-card">
+              <strong>Campaign Runs</strong>
+              <span>Search multiple categories and cities in one job with export-ready output.</span>
+            </article>
+            <article class="value-card">
+              <strong>Recurring Schedules</strong>
+              <span>Save repeat lead collection workflows without leaving the extension.</span>
+            </article>
+            <article class="value-card">
+              <strong>Secure Exports</strong>
+              <span>Open completed CSV datasets in a dedicated viewer tied to your signed-in workspace.</span>
+            </article>
+          </div>
+        </div>
+      </div>
+
+      <div class="auth-panel card">
+        <div class="auth-header">
+          <div>
+            <h2>Sign In To Continue</h2>
+            <p>Your jobs, schedules, and exports stay inside this local workspace.</p>
+          </div>
+        </div>
+
+        <div class="auth-tabs">
+          <button class="auth-tab active" data-auth-mode="login" type="button">Login</button>
+          <button class="auth-tab" data-auth-mode="register" type="button">Register</button>
+        </div>
+
+        <form id="login-form" class="auth-form">
+          <label class="field">
+            <span>Email</span>
+            <input id="login-email" type="email" placeholder="you@company.com" required>
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input id="login-password" type="password" placeholder="Enter password" required>
+          </label>
+          <button id="login-btn" class="btn btn-primary btn-block" type="submit">
+            <span class="btn-label">Login to workspace</span>
+            <span class="btn-spinner hidden"></span>
+          </button>
+        </form>
+
+        <form id="register-form" class="auth-form hidden">
+          <label class="field">
+            <span>Email</span>
+            <input id="register-email" type="email" placeholder="you@company.com" required>
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input id="register-password" type="password" placeholder="Create password" required>
+            <small>Use at least 8 characters.</small>
+          </label>
+          <button id="register-btn" class="btn btn-primary btn-block" type="submit">
+            <span class="btn-label">Create account</span>
+            <span class="btn-spinner hidden"></span>
+          </button>
+        </form>
+
+        <div id="auth-message" class="inline-message hidden"></div>
+      </div>
+    </section>
+
+    <section id="app-screen" class="app-screen hidden">
+      <header class="topbar card">
+        <div class="topbar-left">
+          <div class="brand-mark small">LS</div>
+          <div>
+            <div class="eyebrow">Lead Operations</div>
+            <div class="product-title">LeadScraper Console</div>
+            <p class="topbar-copy">Monitor health, run campaigns, and manage exports from one place.</p>
+          </div>
+        </div>
+
+        <div class="topbar-center">
+          <div class="status-chip topbar-status">
+            <span id="server-dot" class="live-dot"></span>
+            <span id="server-status">Checking server...</span>
+          </div>
+          <div class="metric-pill">
+            <strong id="metric-total-leads">0</strong>
+            <small>Total Leads</small>
+          </div>
+          <div class="metric-pill">
+            <strong id="metric-active-jobs">0</strong>
+            <small>Active Jobs</small>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="theme-switch" role="group" aria-label="Theme">
+            <button id="workspace-theme-light-btn" class="theme-btn" type="button" data-theme-choice="light">Light</button>
+            <button id="workspace-theme-dark-btn" class="theme-btn" type="button" data-theme-choice="dark">Dark</button>
+          </div>
+          <div class="user-pill">
+            <span id="user-avatar" class="user-avatar">U</span>
+            <div>
+              <strong id="user-name">User</strong>
+              <small id="user-email">-</small>
+            </div>
+          </div>
+          <button id="logout-btn" class="btn btn-secondary" type="button">Logout</button>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <aside class="sidebar card">
+          <button class="nav-btn active" type="button" data-tab="overview"><span class="nav-icon" data-icon="dashboard"></span><span>Overview</span></button>
+          <button class="nav-btn" type="button" data-tab="campaign"><span class="nav-icon" data-icon="rocket"></span><span>New Campaign</span></button>
+          <button class="nav-btn" type="button" data-tab="schedules"><span class="nav-icon" data-icon="calendar"></span><span>Schedules</span></button>
+          <button class="nav-btn" type="button" data-tab="jobs"><span class="nav-icon" data-icon="briefcase"></span><span>Jobs</span></button>
+        </aside>
+
+        <main class="content-area">
+          <section id="tab-overview" class="tab-panel active">
+            <div class="panel-head">
+              <div>
+                <h3>Operations Overview</h3>
+                <p>Health status, dedup storage, and the current job at a glance.</p>
+              </div>
+              <div class="panel-actions">
+                <button id="refresh-overview-btn" class="btn btn-secondary" type="button">Refresh</button>
+                <button id="clear-dedup-btn" class="btn btn-danger-soft" type="button">Clear Dedup</button>
+              </div>
+            </div>
+
+            <div class="overview-grid">
+              <article class="mini-kpi card"><small>SQLite</small><strong id="kpi-sqlite">-</strong></article>
+              <article class="mini-kpi card"><small>Scheduler</small><strong id="kpi-scheduler">-</strong></article>
+              <article class="mini-kpi card"><small>Proxies</small><strong id="kpi-proxies">-</strong></article>
+              <article class="mini-kpi card"><small>Dedup Entries</small><strong id="kpi-dedup">-</strong></article>
+            </div>
+
+            <div class="split-grid">
+              <article class="card stretch-card">
+                <div class="section-title-row">
+                  <h4>Current Job</h4>
+                  <button id="refresh-current-job-btn" class="icon-btn" type="button" aria-label="Refresh current job"><span data-icon="refresh"></span></button>
+                </div>
+                <div id="current-job-skeleton" class="skeleton-block hidden"></div>
+                <div id="current-job-empty" class="empty-state">No active or selected job yet.</div>
+
+                <div id="current-job-card" class="hidden">
+                  <div class="job-heading">
+                    <div>
+                      <div id="current-job-title" class="job-title">-</div>
+                      <div id="current-job-message" class="job-subtitle">-</div>
+                    </div>
+                    <span id="current-job-status" class="status-badge">-</span>
+                  </div>
+
+                  <div class="progress-card">
+                    <div class="progress-meta">
+                      <span id="current-job-progress-label">0 / 0</span>
+                      <span id="current-job-progress-pct">0%</span>
+                    </div>
+                    <div class="progress-track"><div id="current-job-progress-fill"></div></div>
+                  </div>
+
+                  <div class="job-metrics">
+                    <div><strong id="current-job-rows">0</strong><small>Rows</small></div>
+                    <div><strong id="current-job-emails">0</strong><small>Emails</small></div>
+                    <div><strong id="current-job-dupes">0</strong><small>Dupes</small></div>
+                    <div><strong id="current-job-errors">0</strong><small>Errors</small></div>
+                  </div>
+
+                  <div class="inline-actions">
+                    <button id="pause-job-btn" class="btn btn-warning hidden" type="button">Pause</button>
+                    <button id="resume-job-btn" class="btn btn-secondary hidden" type="button">Resume</button>
+                    <button id="skip-job-btn" class="btn btn-danger-soft hidden" type="button">Skip Search</button>
+                    <button id="view-job-btn" class="btn btn-ghost hidden" type="button">View Data</button>
+                    <button id="download-job-btn" class="btn btn-ghost hidden" type="button">Download CSV</button>
+                  </div>
+                </div>
+              </article>
+
+              <article class="card stretch-card">
+                <div class="section-title-row">
+                  <h4>Quick Actions</h4>
+                </div>
+                <div class="quick-grid">
+                  <button id="go-campaign-btn" class="quick-action" type="button"><span class="quick-icon" data-icon="rocket"></span><strong>Start Campaign</strong><small>Create and launch a fresh lead collection run.</small></button>
+                  <button id="go-schedules-btn" class="quick-action" type="button"><span class="quick-icon" data-icon="calendar"></span><strong>Manage Schedules</strong><small>Review recurring jobs and clean up old automations.</small></button>
+                  <button id="go-jobs-btn" class="quick-action" type="button"><span class="quick-icon" data-icon="briefcase"></span><strong>Recent Jobs</strong><small>Track progress and reopen completed exports.</small></button>
+                  <button id="refresh-health-btn" class="quick-action" type="button"><span class="quick-icon" data-icon="refresh"></span><strong>Refresh Health</strong><small>Recheck server, dedup, and proxy state.</small></button>
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <section id="tab-campaign" class="tab-panel">
+            <div class="panel-head">
+              <div>
+                <h3>New Campaign</h3>
+                <p>Build a one-time run or save this setup as a recurring schedule.</p>
+              </div>
+            </div>
+
+            <div class="campaign-grid">
+              <article class="card stretch-card">
+                <div class="section-title-row"><h4>Campaign Setup</h4></div>
+
+                <label class="field">
+                  <span>Categories</span>
+                  <textarea id="category-input" rows="4" placeholder="Dentists&#10;Restaurants&#10;Gyms"></textarea>
+                  <small>Use one per line or comma-separated values.</small>
+                </label>
+
+                <div class="grid-2">
+                  <label class="field">
+                    <span>Country</span>
+                    <select id="country-select"><option value="">Select country</option></select>
+                  </label>
+                  <label class="field">
+                    <span>State / Region</span>
+                    <select id="state-select" disabled><option value="">Select state</option></select>
+                  </label>
+                </div>
+
+                <div class="city-card">
+                  <div class="section-title-row compact">
+                    <h4>Cities</h4>
+                    <span id="city-summary" class="soft-badge">0 selected</span>
+                  </div>
+                  <input id="city-search" type="text" placeholder="Search cities">
+                  <div class="inline-actions compact-top">
+                    <button id="pick-top-btn" class="btn btn-ghost" type="button">Top 25</button>
+                    <button id="pick-all-btn" class="btn btn-ghost" type="button">Select All</button>
+                    <button id="clear-cities-btn" class="btn btn-ghost" type="button">Clear</button>
+                  </div>
+                  <div id="city-list" class="city-list"><div class="empty-state">Select a country and state first.</div></div>
+                </div>
+              </article>
+
+              <article class="card stretch-card">
+                <div class="section-title-row"><h4>Options & Launch</h4></div>
+
+                <label class="toggle-card">
+                  <input id="toggle-email" type="checkbox">
+                  <div><strong>Email enrichment</strong><small>Try to find business email addresses from linked websites.</small></div>
+                </label>
+
+                <label class="toggle-card">
+                  <input id="toggle-phone" type="checkbox">
+                  <div><strong>Phone enrichment</strong><small>Try to capture extra phone numbers from linked websites.</small></div>
+                </label>
+
+                <label class="field">
+                  <span>Webhook URL</span>
+                  <div class="inline-field">
+                    <input id="webhook-input" type="text" placeholder="https://hooks.example.com/lead-sync">
+                    <button id="test-webhook-btn" class="btn btn-ghost" type="button">Test</button>
+                  </div>
+                </label>
+
+                <label class="toggle-card">
+                  <input id="schedule-toggle" type="checkbox">
+                  <div><strong>Create recurring schedule</strong><small>Save this setup for repeat lead collection runs.</small></div>
+                </label>
+
+                <div id="schedule-config" class="schedule-card hidden">
+                  <label class="field">
+                    <span>Schedule name</span>
+                    <input id="schedule-name" type="text" placeholder="Nightly dentists - Gujarat">
+                  </label>
+
+                  <div class="grid-2">
+                    <label class="field">
+                      <span>Preset</span>
+                      <select id="schedule-preset">
+                        <option value="daily">Daily</option>
+                        <option value="weekdays">Weekdays</option>
+                        <option value="weekly">Weekly</option>
+                        <option value="custom">Custom cron</option>
+                      </select>
+                    </label>
+
+                    <label class="field">
+                      <span>Timezone</span>
+                      <input id="schedule-timezone" type="text" value="Asia/Kolkata">
+                    </label>
+                  </div>
+
+                  <div class="grid-2">
+                    <label class="field">
+                      <span>Time</span>
+                      <input id="schedule-time" type="time" value="02:00">
+                    </label>
+
+                    <label id="weekday-wrap" class="field hidden">
+                      <span>Weekday</span>
+                      <select id="schedule-weekday">
+                        <option value="1">Monday</option>
+                        <option value="2">Tuesday</option>
+                        <option value="3">Wednesday</option>
+                        <option value="4">Thursday</option>
+                        <option value="5">Friday</option>
+                        <option value="6">Saturday</option>
+                        <option value="0">Sunday</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <label id="custom-cron-wrap" class="field hidden">
+                    <span>Custom cron</span>
+                    <input id="schedule-cron" type="text" placeholder="0 2 * * *">
+                  </label>
+
+                  <div id="cron-preview" class="info-strip">Runs every day at 02:00.</div>
+                </div>
+
+                <div id="search-plan" class="plan-box">Fill the campaign details to preview the workload.</div>
+
+                <div class="inline-actions sticky-actions">
+                  <button id="run-campaign-btn" class="btn btn-primary" type="button">Start Campaign</button>
+                  <button id="save-schedule-btn" class="btn btn-secondary" type="button">Save Schedule</button>
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <section id="tab-schedules" class="tab-panel">
+            <div class="panel-head">
+              <div>
+                <h3>Schedules</h3>
+                <p>Review and manage recurring automations.</p>
+              </div>
+              <div class="panel-actions">
+                <button id="refresh-schedules-btn" class="btn btn-secondary" type="button">Refresh</button>
+              </div>
+            </div>
+
+            <div id="schedule-loading" class="skeleton-list hidden"></div>
+            <div id="schedule-list" class="list-grid"><div class="empty-state">No schedules found.</div></div>
+          </section>
+
+          <section id="tab-jobs" class="tab-panel">
+            <div class="panel-head">
+              <div>
+                <h3>Jobs</h3>
+                <p>Track live jobs and reopen completed data exports.</p>
+              </div>
+              <div class="panel-actions">
+                <button id="refresh-jobs-btn" class="btn btn-secondary" type="button">Refresh</button>
+              </div>
+            </div>
+
+            <div id="jobs-loading" class="skeleton-list hidden"></div>
+            <div id="jobs-list" class="list-grid"><div class="empty-state">No jobs yet.</div></div>
+          </section>
+        </main>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="locations.js"></script>
+  <script type="module" src="popup/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+import { CFG } from "../../config";
+import { CampaignRequest, SearchRequest } from "../../types";
+import { sanitize, sanitizeList } from "../../core/runtime";
+
+function uniq(values: string[]): string[] {
+  return [...new Set(values.map(s => s.trim()).filter(Boolean))];
+}
+
+export function toCampaignRequest(body: Record<string, unknown>): CampaignRequest | null {
+  const categories = uniq([...sanitizeList(body.categories), ...sanitizeList(body.category)]);
+  const cities = uniq([...sanitizeList(body.cities), ...sanitizeList(body.city)]);
+  const legacyEnable = body.enableEnrichment === true || body.enableEnrichment === "true";
+  const enableEmailEnrichment = body.enableEmailEnrichment === true || body.enableEmailEnrichment === "true" || legacyEnable;
+  const enablePhoneEnrichment = body.enablePhoneEnrichment === true || body.enablePhoneEnrichment === "true" || legacyEnable;
+  const webhookUrl = sanitize(body.webhookUrl, 500) || null;
+
+  if (!categories.length || !cities.length) return null;
+  return { categories, cities, enableEmailEnrichment, enablePhoneEnrichment, webhookUrl };
+}
+
+export function toSearchRequests(request: CampaignRequest): SearchRequest[] {
+  return request.categories.flatMap(category =>
+    request.cities.map(city => ({ category, city, maxResults: CFG.MAX_PER_RUN })),
+  );
+}
+
+export function requestSearchCount(request: CampaignRequest): number {
+  return request.categories.length * request.cities.length;
+}
+
+export function campaignQueryLabel(request: CampaignRequest): string {
+  return request.categories.length === 1 && request.cities.length === 1
+    ? `${request.categories[0]} in ${request.cities[0]}`
+    : `${request.categories.length} categories × ${request.cities.length} cities`;
+}
+
+export function exportLabel(request: CampaignRequest): string {
+  return request.categories.length === 1 && request.cities.length === 1
+    ? `${request.categories[0]}-${request.cities[0]}`
+    : `campaign-${request.categories.length}x${request.cities.length}`;
+}
+
+export function parseScheduleBody(body: Record<string, unknown>): { name: string; cron: string; timezone: string; request: CampaignRequest } | null {
+  const name = sanitize(body.name, 120);
+  const cron = sanitize(body.cron, 120);
+  const timezone = sanitize(body.timezone, 120) || CFG.DEFAULT_SCHEDULE_TIMEZONE;
+  const request = toCampaignRequest(body);
+
+  if (!name || !cron || !request) return null;
+  return { name, cron, timezone, request };
+}

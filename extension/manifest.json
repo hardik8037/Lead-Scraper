@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "LeadScraper Console",
+  "version": "2.1.0",
+  "description": "Extract business leads from local search - campaign mode, pause/resume, and a live data viewer.",
+  "action": {
+    "default_title": "LeadScraper Console",
+    "default_popup": "popup.html"
+  },
+  "permissions": [
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:3030/*",
+    "http://localhost:3030/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "viewer.html",
+        "viewer/main.js",
+        "shared/storage.js",
+        "shared/theme.js",
+        "shared/icons.js",
+        "locations.js"
+      ],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

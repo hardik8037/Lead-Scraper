@@ -1,0 +1,263 @@
+/**
+ * src/storage/jobStore.ts
+ * Uses shared db singleton — no more per-module Database() call.
+ */
+import db from "./db";
+import { CFG } from "../config";
+import { CampaignRequest, JobErrorEntry, PausedJobState, ScrapeJob, ScrapeJobResult } from "../types";
+import { toCsv } from "../utils/csv";
+
+// ── Schema ────────────────────────────────────────────────────────────────
+db.exec(`
+  CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT,
+    status TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    query TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    progress_json TEXT NOT NULL,
+    result_json TEXT,
+    error_log_json TEXT NOT NULL,
+    error TEXT,
+    pause_requested INTEGER NOT NULL DEFAULT 0,
+    resume_state_json TEXT,
+    skip_requested INTEGER NOT NULL DEFAULT 0
+  );
+`);
+
+// Migration: add owner_user_id if missing (existing DBs)
+const jobCols = db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>;
+if (!jobCols.some(c => c.name === "owner_user_id")) {
+  db.exec("ALTER TABLE jobs ADD COLUMN owner_user_id TEXT");
+}
+if (!jobCols.some(c => c.name === "skip_requested")) {
+  db.exec("ALTER TABLE jobs ADD COLUMN skip_requested INTEGER NOT NULL DEFAULT 0");
+}
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_jobs_updated_at   ON jobs(updated_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_jobs_status        ON jobs(status);
+  CREATE INDEX IF NOT EXISTS idx_jobs_owner_user_id ON jobs(owner_user_id);
+`);
+
+// ── Helpers ───────────────────────────────────────────────────────────────
+function parseJson<T>(value: string | null, fallback: T): T {
+  if (!value) return fallback;
+  try { return JSON.parse(value) as T; } catch { return fallback; }
+}
+
+type Row = {
+  id: string;
+  owner_user_id: string | null;
+  status: ScrapeJob["status"];
+  request_json: string;
+  query: string;
+  created_at: string;
+  updated_at: string;
+  progress_json: string;
+  result_json: string | null;
+  error_log_json: string;
+  error: string | null;
+  pause_requested: number;
+  resume_state_json: string | null;
+  skip_requested: number;
+};
+
+const requestFallback: CampaignRequest = {
+  categories: [],
+  cities: [],
+  enableEmailEnrichment: false,
+  enablePhoneEnrichment: false,
+  webhookUrl: null,
+};
+
+function rowToJob(row: Row): ScrapeJob {
+  const request = parseJson<CampaignRequest>(row.request_json, requestFallback);
+  const resumeState = parseJson<PausedJobState | null>(row.resume_state_json, null);
+  let result = parseJson<ScrapeJobResult | null>(row.result_json, null);
+
+  if (!result && resumeState && resumeState.collectedRows && resumeState.collectedRows.length > 0) {
+    result = {
+      query: row.query,
+      count: resumeState.collectedRows.length,
+      skippedDuplicates: 0,
+      enrichedCount: resumeState.collectedRows.filter(r => r.email).length,
+      rows: resumeState.collectedRows,
+      csv: toCsv(resumeState.collectedRows),
+      downloadName: `partial-${row.id.slice(0, 8)}.csv`,
+      runs: resumeState.completedRuns || [],
+      files: {
+        csvUrl: "",
+        jsonUrl: "",
+      },
+    };
+  }
+
+  return {
+    id: row.id,
+    ownerUserId: row.owner_user_id ?? null,
+    status: row.status,
+    request,
+    query: row.query,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    progress: parseJson(row.progress_json, {
+      stage: "queued" as const,
+      message: "Queued.",
+      totalPlaces: 0,
+      processedPlaces: 0,
+      rowsCollected: 0,
+    }),
+    result,
+    errorLog: parseJson<JobErrorEntry[]>(row.error_log_json, []),
+    error: row.error,
+  };
+}
+
+// ── Public API ────────────────────────────────────────────────────────────
+export function insertJob(job: ScrapeJob): void {
+  db.prepare(`
+    INSERT INTO jobs (
+      id, owner_user_id, status, request_json, query, created_at, updated_at,
+      progress_json, result_json, error_log_json, error, pause_requested, resume_state_json, skip_requested
+    ) VALUES (
+      @id, @owner_user_id, @status, @request_json, @query, @created_at, @updated_at,
+      @progress_json, @result_json, @error_log_json, @error, 0, NULL, 0
+    )
+  `).run({
+    id: job.id,
+    owner_user_id: job.ownerUserId,
+    status: job.status,
+    request_json: JSON.stringify(job.request),
+    query: job.query,
+    created_at: job.createdAt,
+    updated_at: job.updatedAt,
+    progress_json: JSON.stringify(job.progress),
+    result_json: job.result ? JSON.stringify(job.result) : null,
+    error_log_json: JSON.stringify(job.errorLog),
+    error: job.error,
+  });
+}
+
+export function getJob(id: string, ownerUserId?: string | null): ScrapeJob | null {
+  const row = typeof ownerUserId === "string"
+    ? db.prepare("SELECT * FROM jobs WHERE id = ? AND owner_user_id = ?").get(id, ownerUserId) as Row | undefined
+    : db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as Row | undefined;
+  return row ? rowToJob(row) : null;
+}
+
+export function listJobs(ownerUserId?: string | null): ScrapeJob[] {
+  const rows = typeof ownerUserId === "string"
+    ? db.prepare("SELECT * FROM jobs WHERE owner_user_id = ? ORDER BY updated_at DESC").all(ownerUserId) as Row[]
+    : db.prepare("SELECT * FROM jobs ORDER BY updated_at DESC").all() as Row[];
+  return rows.map(rowToJob);
+}
+
+export function updateJob(
+  id: string,
+  update: Partial<Omit<ScrapeJob, "id" | "ownerUserId" | "createdAt" | "request" | "query">>,
+): ScrapeJob | null {
+  const existing = getJob(id);
+  if (!existing) return null;
+  const next: ScrapeJob = {
+    ...existing,
+    ...update,
+    progress: update.progress ? { ...existing.progress, ...update.progress } : existing.progress,
+    errorLog: update.errorLog ?? existing.errorLog,
+    updatedAt: new Date().toISOString(),
+  };
+
+  db.prepare(`
+    UPDATE jobs SET
+      status         = @status,
+      progress_json  = @progress_json,
+      result_json    = @result_json,
+      error_log_json = @error_log_json,
+      error          = @error,
+      updated_at     = @updated_at
+    WHERE id = @id
+  `).run({
+    id,
+    status: next.status,
+    progress_json: JSON.stringify(next.progress),
+    result_json: next.result ? JSON.stringify(next.result) : null,
+    error_log_json: JSON.stringify(next.errorLog),
+    error: next.error,
+    updated_at: next.updatedAt,
+  });
+
+  return next;
+}
+
+export function addJobError(id: string, message: string, url?: string): void {
+  const job = getJob(id);
+  if (!job) return;
+  const entry: JobErrorEntry = { time: new Date().toISOString(), message, url };
+  const errorLog = [...job.errorLog.slice(-49), entry];
+  updateJob(id, { errorLog });
+}
+
+export function setPauseRequested(id: string, value: boolean): void {
+  db.prepare("UPDATE jobs SET pause_requested = ?, updated_at = ? WHERE id = ?")
+    .run(value ? 1 : 0, new Date().toISOString(), id);
+}
+
+export function isPauseRequested(id: string): boolean {
+  const row = db.prepare("SELECT pause_requested FROM jobs WHERE id = ?")
+    .get(id) as { pause_requested: number } | undefined;
+  return Boolean(row?.pause_requested);
+}
+
+export function setSkipRequested(id: string, value: boolean): void {
+  db.prepare("UPDATE jobs SET skip_requested = ?, updated_at = ? WHERE id = ?")
+    .run(value ? 1 : 0, new Date().toISOString(), id);
+}
+
+export function isSkipRequested(id: string): boolean {
+  const row = db.prepare("SELECT skip_requested FROM jobs WHERE id = ?")
+    .get(id) as { skip_requested: number } | undefined;
+  return Boolean(row?.skip_requested);
+}
+
+export function saveResumeState(id: string, state: PausedJobState | null): void {
+  db.prepare("UPDATE jobs SET resume_state_json = ?, updated_at = ? WHERE id = ?")
+    .run(state ? JSON.stringify(state) : null, new Date().toISOString(), id);
+}
+
+export function getResumeState(id: string): PausedJobState | null {
+  const row = db.prepare("SELECT resume_state_json FROM jobs WHERE id = ?")
+    .get(id) as { resume_state_json: string | null } | undefined;
+  return row ? parseJson<PausedJobState | null>(row.resume_state_json, null) : null;
+}
+
+export function listRecoverableJobs(): Array<{ job: ScrapeJob; resumeState: PausedJobState | null }> {
+  return (
+    db.prepare("SELECT * FROM jobs WHERE status IN ('queued','running','paused') ORDER BY updated_at DESC")
+      .all() as Row[]
+  ).map(row => ({
+    job: rowToJob(row),
+    resumeState: parseJson<PausedJobState | null>(row.resume_state_json, null),
+  }));
+}
+
+export function pruneJobs(maxJobs: number): void {
+  const { count } = db.prepare("SELECT COUNT(*) as count FROM jobs").get() as { count: number };
+  if (count <= maxJobs) return;
+
+  const doomed = db.prepare(`
+    SELECT id FROM jobs
+    WHERE status IN ('completed','failed')
+    ORDER BY updated_at ASC
+    LIMIT ?
+  `).all(count - maxJobs) as Array<{ id: string }>;
+
+  if (!doomed.length) return;
+
+  const del = db.prepare("DELETE FROM jobs WHERE id = ?");
+  const tx  = db.transaction((ids: Array<{ id: string }>) => {
+    for (const row of ids) del.run(row.id);
+  });
+  tx(doomed);
+}

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+storage/exports/*
+!storage/exports/.gitkeep
+storage/*.db
+storage/*.db-*

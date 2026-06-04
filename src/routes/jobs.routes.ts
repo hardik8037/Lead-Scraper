@@ -1,0 +1,105 @@
+import { Express } from "express";
+import { CFG } from "../config";
+import { buildBaseUrl } from "../core/runtime";
+import { requireAuthOrApiKey } from "../middleware/requireAuthOrApiKey";
+import { strictLimiter } from "../middleware/rateLimit";
+import { getJob, getResumeState, listJobs, setPauseRequested, setSkipRequested, updateJob } from "../storage/jobStore";
+import { toCampaignRequest, requestSearchCount } from "../modules/campaigns/campaignInputs";
+import { createJob, runJob } from "../modules/jobs/job.service";
+import { toListItem } from "../modules/jobs/job.presenter";
+
+export function registerJobRoutes(app: Express): void {
+  app.get("/api/jobs", requireAuthOrApiKey, (req, res) => {
+    res.json({ jobs: listJobs(req.auth?.userId).map(toListItem) });
+  });
+
+  app.get("/api/jobs/:id", requireAuthOrApiKey, (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) {
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+    res.json(job);
+  });
+
+  app.get("/api/jobs/:id/errors", requireAuthOrApiKey, (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) {
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+    res.json({ errorLog: job.errorLog });
+  });
+
+  app.post("/api/jobs/maps", requireAuthOrApiKey, strictLimiter, (req, res) => {
+    const request = toCampaignRequest(req.body as Record<string, unknown>);
+    if (!request) {
+      res.status(400).json({ error: "At least one category and city required." });
+      return;
+    }
+
+    if (requestSearchCount(request) > CFG.MAX_CAMPAIGN_SEARCHES) {
+      res.status(400).json({ error: `Campaign too large. Maximum allowed searches: ${CFG.MAX_CAMPAIGN_SEARCHES}.` });
+      return;
+    }
+
+    const job = createJob(request, req.auth?.userId ?? null);
+    const baseUrl = buildBaseUrl(req.protocol, req.get("host"));
+    void runJob(job.id, baseUrl);
+    res.status(202).json(job);
+  });
+
+  app.post("/api/jobs/:id/pause", requireAuthOrApiKey, (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) {
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+    if (job.status !== "running") {
+      res.status(400).json({ error: "Not running." });
+      return;
+    }
+
+    setPauseRequested(job.id, true);
+    updateJob(job.id, { progress: { ...job.progress, message: "Pause requested - finishing current search..." } });
+    res.json({ ok: true });
+  });
+
+  app.post("/api/jobs/:id/skip", requireAuthOrApiKey, (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) {
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+    if (job.status !== "running") {
+      res.status(400).json({ error: "Not running." });
+      return;
+    }
+
+    setSkipRequested(job.id, true);
+    updateJob(job.id, { progress: { ...job.progress, message: "Skip requested - finishing current search/city..." } });
+    res.json({ ok: true });
+  });
+
+  app.post("/api/jobs/:id/resume", requireAuthOrApiKey, (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) {
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+    if (job.status !== "paused") {
+      res.status(400).json({ error: "Not paused." });
+      return;
+    }
+
+    const state = getResumeState(job.id);
+    if (!state) {
+      res.status(400).json({ error: "Saved state not found." });
+      return;
+    }
+
+    const baseUrl = buildBaseUrl(req.protocol, req.get("host"));
+    res.json({ ok: true });
+    void runJob(job.id, baseUrl, state);
+  });
+}

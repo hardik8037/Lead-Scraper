@@ -1,0 +1,139 @@
+export type SearchRequest = {
+  category: string;
+  city: string;
+  maxResults: number;
+};
+
+export type CampaignRequest = {
+  categories: string[];
+  cities: string[];
+  enableEmailEnrichment: boolean;
+  enablePhoneEnrichment: boolean;
+  webhookUrl?: string | null;
+};
+
+export type SearchStage =
+  | "queued"
+  | "collecting-results"
+  | "extracting-details"
+  | "enriching"
+  | "saving-export"
+  | "completed"
+  | "failed"
+  | "paused";
+
+export type SearchRunProgress = {
+  stage: SearchStage;
+  message: string;
+  totalPlaces: number;
+  processedPlaces: number;
+  rowsCollected: number;
+  totalRuns?: number;
+  processedRuns?: number;
+  currentQuery?: string;
+  enrichedCount?: number;
+  remainingSearches?: number;
+};
+
+export type JobErrorEntry = {
+  time: string;
+  message: string;
+  url?: string;
+};
+
+export type LeadRecord = {
+  name: string;
+  category: string;
+  address: string;
+  phone: string;
+  mapsPhone: string;
+  websitePhone: string;
+  website: string;
+  email: string;
+  rating: string;
+  reviews: string;
+  mapsUrl: string;
+  city: string;
+  source: "scraper";
+  scrapedAt: string;
+};
+
+export type ExportInfo = {
+  fileBaseName: string;
+  csvPath: string;
+  jsonPath: string;
+};
+
+export type ScrapeJobStatus = "queued" | "running" | "paused" | "completed" | "failed";
+
+export type ScrapeJobResult = {
+  query: string;
+  count: number;
+  skippedDuplicates: number;
+  enrichedCount: number;
+  rows: LeadRecord[];
+  csv: string;
+  downloadName: string;
+  runs: Array<{
+    query: string;
+    count: number;
+    status: "completed" | "failed";
+    error: string | null;
+  }>;
+  files: { csvUrl: string; jsonUrl: string };
+};
+
+export type PausedJobState = {
+  jobId: string;
+  userId: string;
+  request: CampaignRequest;
+  query: string;
+  createdAt: string;
+  completedRuns: ScrapeJobResult["runs"];
+  collectedRows: LeadRecord[];
+  remainingSearches: SearchRequest[];
+  pausedAt: string;
+};
+
+export type ScrapeJob = {
+  id: string;
+  userId: string;
+  status: ScrapeJobStatus;
+  request: CampaignRequest;
+  query: string;
+  createdAt: string;
+  updatedAt: string;
+  progress: SearchRunProgress;
+  result: ScrapeJobResult | null;
+  errorLog: JobErrorEntry[];
+  error: string | null;
+};
+
+export type ScrapeJobListItem = {
+  id: string;
+  status: ScrapeJobStatus;
+  query: string;
+  createdAt: string;
+  updatedAt: string;
+  progress: SearchRunProgress;
+  count: number;
+  skippedDuplicates: number;
+  enrichedCount: number;
+  errorCount: number;
+  downloadName: string | null;
+  csvUrl: string | null;
+  error: string | null;
+};
+
+export type ScheduleRecord = {
+  id: string;
+  userId: string;
+  name: string;
+  cron: string;
+  timezone: string;
+  request: CampaignRequest;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastRunAt: string | null;
+};
