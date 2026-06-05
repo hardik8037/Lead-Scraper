@@ -16,6 +16,8 @@ import {
   setPauseRequested,
   setSkipRequested,
   updateJob,
+  isCancelRequested,
+  setCancelRequested,
 } from "../../storage/jobStore";
 import { postJobWebhook } from "../../services/webhook";
 import {
@@ -107,6 +109,9 @@ async function runCampaignSearches(
 
   for (let searchIndex = 0; searchIndex < searches.length; searchIndex++) {
     const search = searches[searchIndex];
+    if (isCancelRequested(job.id)) {
+      throw new Error("CANCELLED");
+    }
     if (isPauseRequested(job.id)) {
       return { rows, runs, failed, paused: true, remaining: searches.slice(searchIndex) };
     }
@@ -144,6 +149,7 @@ async function runCampaignSearches(
           }),
         isPaused: () => isPauseRequested(job.id),
         isSkipped: () => isSkipRequested(job.id),
+        isCancelled: () => isCancelRequested(job.id),
         onError: (message, url) => addJobError(job.id, message, url),
         proxySeed: `${job.id}:${searchIndex}`,
       });
@@ -152,6 +158,9 @@ async function runCampaignSearches(
       runs.push({ query, count: resultRows.length, status: "completed", error: null });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown";
+      if (message === "CANCELLED") {
+        throw error;
+      }
       if (message === "PAUSED") {
         return { rows, runs, failed, paused: true, remaining: searches.slice(searchIndex) };
       }
@@ -218,6 +227,7 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
 
   inFlightJobs.add(jobId);
   setPauseRequested(jobId, false);
+  setCancelRequested(jobId, false);
   const rowsCollected = resumeState ? (resumeState.collectedRows?.length ?? 0) : 0;
   const processedRuns = resumeState ? (resumeState.completedRuns?.length ?? 0) : 0;
   const totalRuns = resumeState ? (processedRuns + (resumeState.remainingSearches?.length ?? 0)) : 0;
@@ -271,13 +281,16 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
     let enrichedCount = 0;
 
     if ((freshJob.request.enableEmailEnrichment || freshJob.request.enablePhoneEnrichment) && rows.length > 0) {
+      const startIndex = resumeState?.enrichmentIndex ?? 0;
+      let lastEnrichedIndex = startIndex;
+
       updateJob(jobId, {
         status: "running",
         progress: {
           stage: "enriching",
           message: `Enriching ${rows.length} leads...`,
           totalPlaces: rows.length,
-          processedPlaces: 0,
+          processedPlaces: startIndex,
           rowsCollected: rows.length,
         },
       });
@@ -293,6 +306,7 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
           },
           (done, total, enriched) => {
             enrichedCount = enriched;
+            lastEnrichedIndex = done;
             updateJob(jobId, {
               status: "running",
               progress: {
@@ -305,10 +319,38 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
               },
             });
           },
+          startIndex,
+          () => isPauseRequested(jobId),
+          () => isCancelRequested(jobId),
         );
       } finally {
         await context.close().catch(() => {});
         await browser.close().catch(() => {});
+      }
+
+      if (isCancelRequested(jobId)) {
+        setCancelRequested(jobId, false);
+        saveResumeState(jobId, null);
+        throw new Error("CANCELLED");
+      }
+
+      if (isPauseRequested(jobId)) {
+        const state = checkpointState(freshJob, runs, finalRows, []);
+        state.enrichmentIndex = lastEnrichedIndex;
+        saveResumeState(jobId, state);
+        updateJob(jobId, {
+          status: "paused",
+          progress: {
+            stage: "paused",
+            message: `Paused - ${finalRows.length} rows saved, enriched ${lastEnrichedIndex}/${rows.length}.`,
+            totalPlaces: rows.length,
+            processedPlaces: lastEnrichedIndex,
+            rowsCollected: finalRows.length,
+            totalRuns: runs.length,
+            processedRuns: runs.length,
+          },
+        });
+        return;
       }
     }
 
@@ -360,10 +402,12 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
     addJobError(jobId, message);
+    saveResumeState(jobId, null);
+    const dispMessage = message === "CANCELLED" ? "Cancelled by user." : message;
     updateJob(jobId, {
       status: "failed",
-      progress: { stage: "failed", message, totalPlaces: 0, processedPlaces: 0, rowsCollected: 0 },
-      error: message,
+      progress: { stage: "failed", message: dispMessage, totalPlaces: 0, processedPlaces: 0, rowsCollected: 0 },
+      error: dispMessage,
     });
   } finally {
     inFlightJobs.delete(jobId);

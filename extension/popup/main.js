@@ -84,6 +84,7 @@ const els = {
   currentJobDupes: $("current-job-dupes"),
   currentJobErrors: $("current-job-errors"),
   pauseJobBtn: $("pause-job-btn"),
+  cancelJobBtn: $("cancel-job-btn"),
   resumeJobBtn: $("resume-job-btn"),
   skipJobBtn: $("skip-job-btn"),
   viewJobBtn: $("view-job-btn"),
@@ -395,6 +396,7 @@ function renderCurrentJob(job) {
   els.currentJobErrors.textContent = numFmt(errors);
 
   els.pauseJobBtn.classList.toggle("hidden", !["running", "queued"].includes(job.status));
+  els.cancelJobBtn.classList.toggle("hidden", !["running", "queued", "paused"].includes(job.status));
   els.resumeJobBtn.classList.toggle("hidden", job.status !== "paused");
   els.skipJobBtn.classList.toggle("hidden", job.status !== "running");
 
@@ -838,32 +840,57 @@ function bind() {
   });
 
   els.pauseJobBtn.addEventListener("click", async () => {
+    setBusy(els.pauseJobBtn, true, "Pausing...");
     try {
       await api.pauseJob(state.currentJobId);
       await loadJobs();
       showToast("Pause requested.");
     } catch (error) {
       showToast(error.message || "Could not pause job.");
+    } finally {
+      setBusy(els.pauseJobBtn, false);
+    }
+  });
+
+  els.cancelJobBtn.addEventListener("click", async () => {
+    if (!window.confirm("Are you sure you want to cancel this campaign? All progress for the current search query will be lost.")) {
+      return;
+    }
+    setBusy(els.cancelJobBtn, true, "Cancelling...");
+    try {
+      await api.cancelJob(state.currentJobId);
+      await loadJobs();
+      showToast("Cancel requested.");
+    } catch (error) {
+      showToast(error.message || "Could not cancel job.");
+    } finally {
+      setBusy(els.cancelJobBtn, false);
     }
   });
 
   els.resumeJobBtn.addEventListener("click", async () => {
+    setBusy(els.resumeJobBtn, true, "Resuming...");
     try {
       await api.resumeJob(state.currentJobId);
       await loadJobs();
       showToast("Job resumed.");
     } catch (error) {
       showToast(error.message || "Could not resume job.");
+    } finally {
+      setBusy(els.resumeJobBtn, false);
     }
   });
 
   els.skipJobBtn.addEventListener("click", async () => {
+    setBusy(els.skipJobBtn, true, "Skipping...");
     try {
       await api.skipJob(state.currentJobId);
       await loadJobs();
       showToast("Skip requested.");
     } catch (error) {
       showToast(error.message || "Could not skip current search.");
+    } finally {
+      setBusy(els.skipJobBtn, false);
     }
   });
 

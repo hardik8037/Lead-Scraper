@@ -158,6 +158,7 @@ export const api = {
   pauseJob: id => request(`/api/jobs/${id}/pause`, { method: "POST" }),
   resumeJob: id => request(`/api/jobs/${id}/resume`, { method: "POST" }),
   skipJob: id => request(`/api/jobs/${id}/skip`, { method: "POST" }),
+  cancelJob: id => request(`/api/jobs/${id}/cancel`, { method: "POST" }),
   getSchedules: () => request("/api/schedules"),
   saveSchedule: payload => request("/api/schedules", { method: "POST", body: JSON.stringify(payload) }),
   deleteSchedule: id => request(`/api/schedules/${id}`, { method: "DELETE" }),

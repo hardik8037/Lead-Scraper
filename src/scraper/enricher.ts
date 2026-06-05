@@ -145,11 +145,17 @@ export async function enrichRows(
   rows: LeadRecord[],
   options: EnrichmentOptions,
   onProgress?: (done: number, total: number, enriched: number) => void,
+  startIndex: number = 0,
+  isPaused?: () => boolean,
+  isCancelled?: () => boolean,
 ): Promise<LeadRecord[]> {
-  const results: LeadRecord[] = [];
-  let enrichedCount = 0;
+  const results: LeadRecord[] = [...rows];
+  let enrichedCount = results.slice(0, startIndex).filter(r => r.email).length;
 
-  for (let i = 0; i < rows.length; i++) {
+  for (let i = startIndex; i < rows.length; i++) {
+    if (isCancelled?.() || isPaused?.()) {
+      break;
+    }
     const row = rows[i];
     try {
       let siteUrl = row.website;
@@ -162,19 +168,19 @@ export async function enrichRows(
         const url = siteUrl.startsWith("http") ? siteUrl : `https://${siteUrl}`;
         const info = await scrapeWebsite(ctx, url);
         if (options.enableEmail && info.email) enrichedCount++;
-        results.push({
+        results[i] = {
           ...row,
           phone: row.phone || (options.enablePhone ? info.phone : ""),
           mapsPhone: row.mapsPhone || row.phone,
           websitePhone: options.enablePhone ? (info.phone || row.websitePhone) : row.websitePhone,
           email: options.enableEmail ? (info.email || row.email) : row.email,
           website: siteUrl || row.website,
-        });
+        };
       } else {
-        results.push({ ...row, mapsPhone: row.mapsPhone || row.phone });
+        results[i] = { ...row, mapsPhone: row.mapsPhone || row.phone };
       }
     } catch {
-      results.push({ ...row, mapsPhone: row.mapsPhone || row.phone });
+      results[i] = { ...row, mapsPhone: row.mapsPhone || row.phone };
     }
 
     onProgress?.(i + 1, rows.length, enrichedCount);

@@ -35,6 +35,9 @@ if (!jobCols.some(c => c.name === "owner_user_id")) {
 if (!jobCols.some(c => c.name === "skip_requested")) {
   db.exec("ALTER TABLE jobs ADD COLUMN skip_requested INTEGER NOT NULL DEFAULT 0");
 }
+if (!jobCols.some(c => c.name === "cancel_requested")) {
+  db.exec("ALTER TABLE jobs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0");
+}
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_jobs_updated_at   ON jobs(updated_at DESC);
@@ -63,6 +66,7 @@ type Row = {
   pause_requested: number;
   resume_state_json: string | null;
   skip_requested: number;
+  cancel_requested: number;
 };
 
 const requestFallback: CampaignRequest = {
@@ -121,10 +125,10 @@ export function insertJob(job: ScrapeJob): void {
   db.prepare(`
     INSERT INTO jobs (
       id, owner_user_id, status, request_json, query, created_at, updated_at,
-      progress_json, result_json, error_log_json, error, pause_requested, resume_state_json, skip_requested
+      progress_json, result_json, error_log_json, error, pause_requested, resume_state_json, skip_requested, cancel_requested
     ) VALUES (
       @id, @owner_user_id, @status, @request_json, @query, @created_at, @updated_at,
-      @progress_json, @result_json, @error_log_json, @error, 0, NULL, 0
+      @progress_json, @result_json, @error_log_json, @error, 0, NULL, 0, 0
     )
   `).run({
     id: job.id,
@@ -219,6 +223,17 @@ export function isSkipRequested(id: string): boolean {
   const row = db.prepare("SELECT skip_requested FROM jobs WHERE id = ?")
     .get(id) as { skip_requested: number } | undefined;
   return Boolean(row?.skip_requested);
+}
+
+export function setCancelRequested(id: string, value: boolean): void {
+  db.prepare("UPDATE jobs SET cancel_requested = ?, updated_at = ? WHERE id = ?")
+    .run(value ? 1 : 0, new Date().toISOString(), id);
+}
+
+export function isCancelRequested(id: string): boolean {
+  const row = db.prepare("SELECT cancel_requested FROM jobs WHERE id = ?")
+    .get(id) as { cancel_requested: number } | undefined;
+  return Boolean(row?.cancel_requested);
 }
 
 export function saveResumeState(id: string, state: PausedJobState | null): void {

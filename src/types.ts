@@ -1,4 +1,4 @@
-﻿export type SearchRequest = {
+export type SearchRequest = {
   category: string;
   city: string;
   maxResults: number;
@@ -92,6 +92,7 @@ export type PausedJobState = {
   collectedRows: LeadRecord[];
   remainingSearches: SearchRequest[];
   pausedAt: string;
+  enrichmentIndex?: number;
 };
 
 export type ScrapeJob = {

@@ -205,6 +205,7 @@ async function collectPlaceUrls(page: Page, maxResults: number, options: SearchO
   if (await hasNoResults(page)) return [];
 
   while (seen.size < maxResults && stagnant < CFG.MAX_STAGNANT_ROUNDS) {
+    if (options.isCancelled?.()) throw new Error("CANCELLED");
     if (options.isPaused?.()) throw new Error("PAUSED");
     if (options.isSkipped?.()) throw new Error("SKIPPED");
     if (await isBlocked(page)) {
@@ -225,6 +226,7 @@ async function collectPlaceUrls(page: Page, maxResults: number, options: SearchO
     }
     stagnant = seen.size === before ? stagnant + 1 : 0;
     if (seen.size < maxResults) {
+      if (options.isCancelled?.()) throw new Error("CANCELLED");
       if (options.isPaused?.()) throw new Error("PAUSED");
       if (options.isSkipped?.()) throw new Error("SKIPPED");
       await humanScroll(page);
@@ -315,6 +317,7 @@ export type SearchOptions = {
   onProgress?: (p: SearchRunProgress) => void;
   isPaused?: () => boolean;
   isSkipped?: () => boolean;
+  isCancelled?: () => boolean;
   onError?: (msg: string, url?: string) => void;
   proxySeed?: string;
 };
@@ -345,12 +348,15 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
 
   try {
     dbg("start", query);
+    if (options.isCancelled?.()) throw new Error("CANCELLED");
     if (options.isPaused?.()) throw new Error("PAUSED");
     if (options.isSkipped?.()) throw new Error("SKIPPED");
     await page.goto(searchUrl, { waitUntil: "domcontentloaded" });
+    if (options.isCancelled?.()) throw new Error("CANCELLED");
     if (options.isPaused?.()) throw new Error("PAUSED");
     if (options.isSkipped?.()) throw new Error("SKIPPED");
     await acceptConsent(page);
+    if (options.isCancelled?.()) throw new Error("CANCELLED");
     if (options.isPaused?.()) throw new Error("PAUSED");
     if (options.isSkipped?.()) throw new Error("SKIPPED");
 
@@ -358,9 +364,11 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
       throw new Error(`Blocked searching for "${query}". Rotate proxy, increase cooldown, or reduce concurrency.`);
     }
 
+    if (options.isCancelled?.()) throw new Error("CANCELLED");
     if (options.isPaused?.()) throw new Error("PAUSED");
     if (options.isSkipped?.()) throw new Error("SKIPPED");
     await sleep(T.searchSettle());
+    if (options.isCancelled?.()) throw new Error("CANCELLED");
     if (options.isPaused?.()) throw new Error("PAUSED");
     if (options.isSkipped?.()) throw new Error("SKIPPED");
     const placeUrls = [...new Set((await collectPlaceUrls(page, request.maxResults, options)).map(normUrl))];
@@ -373,6 +381,7 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
 
     const rows = await mapConcurrent(placeUrls, clamp(CFG.DETAIL_CONCURRENCY, 1, 4), async (placeUrl, index) => {
       if (captchaHit) return null;
+      if (options.isCancelled?.()) throw new Error("CANCELLED");
       if (options.isPaused?.()) throw new Error("PAUSED");
       if (options.isSkipped?.()) throw new Error("SKIPPED");
 
@@ -382,6 +391,7 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
         row = await extractWithRetry(browser, placeUrl, request.city, workerSeed);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "";
+        if (msg === "CANCELLED") throw err;
         if (msg === "PAUSED") throw err;
         if (msg === "SKIPPED") throw err;
         if (msg === "CAPTCHA_OR_BLOCK") { captchaHit = true; return null; }
@@ -393,10 +403,12 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
       options.onProgress?.({ stage: "extracting-details", message: `Processed ${processed}/${placeUrls.length}.`, totalPlaces: placeUrls.length, processedPlaces: processed, rowsCollected: collected });
 
       if (processed % CFG.BATCH_SIZE === 0 && processed < placeUrls.length) {
+        if (options.isCancelled?.()) throw new Error("CANCELLED");
         if (options.isPaused?.()) throw new Error("PAUSED");
         if (options.isSkipped?.()) throw new Error("SKIPPED");
         await sleep(T.batchCooldown());
       }
+      if (options.isCancelled?.()) throw new Error("CANCELLED");
       if (options.isPaused?.()) throw new Error("PAUSED");
       if (options.isSkipped?.()) throw new Error("SKIPPED");
       await sleep(T.placeJitter());

@@ -3,7 +3,7 @@ import { CFG } from "../config";
 import { buildBaseUrl } from "../core/runtime";
 import { requireAuthOrApiKey } from "../middleware/requireAuthOrApiKey";
 import { strictLimiter } from "../middleware/rateLimit";
-import { getJob, getResumeState, listJobs, setPauseRequested, setSkipRequested, updateJob } from "../storage/jobStore";
+import { getJob, getResumeState, listJobs, setPauseRequested, setSkipRequested, updateJob, setCancelRequested, saveResumeState } from "../storage/jobStore";
 import { toCampaignRequest, requestSearchCount } from "../modules/campaigns/campaignInputs";
 import { createJob, runJob } from "../modules/jobs/job.service";
 import { toListItem } from "../modules/jobs/job.presenter";
@@ -79,6 +79,35 @@ export function registerJobRoutes(app: Express): void {
     setSkipRequested(job.id, true);
     updateJob(job.id, { progress: { ...job.progress, message: "Skip requested - finishing current search/city..." } });
     res.json({ ok: true });
+  });
+
+  app.post("/api/jobs/:id/cancel", requireAuthOrApiKey, (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) {
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+
+    if (job.status === "completed" || job.status === "failed") {
+      res.status(400).json({ error: "Job already finished." });
+      return;
+    }
+
+    if (job.status === "running") {
+      setCancelRequested(job.id, true);
+      updateJob(job.id, { progress: { ...job.progress, message: "Cancel requested - stopping browser..." } });
+      res.json({ ok: true });
+    } else {
+      saveResumeState(job.id, null);
+      setPauseRequested(job.id, false);
+      setCancelRequested(job.id, false);
+      updateJob(job.id, {
+        status: "failed",
+        progress: { stage: "failed", message: "Cancelled by user.", totalPlaces: 0, processedPlaces: 0, rowsCollected: 0 },
+        error: "Cancelled by user.",
+      });
+      res.json({ ok: true });
+    }
   });
 
   app.post("/api/jobs/:id/resume", requireAuthOrApiKey, (req, res) => {
