@@ -44,11 +44,13 @@ html,
 body {
   margin: 0;
   padding: 0;
-  width: 960px;
-  min-width: 960px;
-  max-width: 960px;
-  overflow-x: hidden;
-  overflow-y: auto;
+  width: 800px;
+  height: 600px;
+  min-width: 800px;
+  max-width: 800px;
+  min-height: 600px;
+  max-height: 600px;
+  overflow: hidden;
   scrollbar-width: thin;
   scrollbar-color: rgba(148, 163, 184, 0.3) transparent;
 }
@@ -134,7 +136,11 @@ button { cursor: pointer; }
 /* ─── App shell ─────────────────────────────────────────────────────────── */
 .app-shell {
   width: 100%;
-  padding: 20px;
+  height: 100%;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
 }
 
 /* ─── Card ──────────────────────────────────────────────────────────────── */
@@ -148,10 +154,11 @@ button { cursor: pointer; }
 
 /* ─── Auth screen ───────────────────────────────────────────────────────── */
 .auth-screen {
-  min-height: calc(100vh - 40px);
+  height: 100%;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 1fr 380px;
-  gap: 18px;
+  grid-template-columns: 1fr 320px;
+  gap: 12px;
 }
 
 .brand-panel {
@@ -453,17 +460,18 @@ select:focus {
 .app-screen {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  min-height: calc(100vh - 40px);
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
 }
 
 /* ─── Topbar ────────────────────────────────────────────────────────────── */
 .topbar {
-  padding: 16px 20px;
+  padding: 12px 16px;
   display: grid;
   grid-template-columns: auto 1fr auto;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
 }
 
 .topbar-left { align-items: flex-start; }
@@ -517,14 +525,14 @@ select:focus {
 /* ─── Workspace ─────────────────────────────────────────────────────────── */
 .workspace {
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 12px;
   min-height: 0;
   flex: 1;
 }
 
 .sidebar {
-  padding: 10px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -564,9 +572,10 @@ select:focus {
 /* ─── Content area ──────────────────────────────────────────────────────── */
 .content-area {
   min-height: 0;
+  height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  padding-right: 2px;
+  padding-right: 4px;
 }
 
 .content-area::-webkit-scrollbar { width: 5px; }

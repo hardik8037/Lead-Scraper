@@ -206,14 +206,29 @@ function renderCities() {
   const allCities = selectedState.cities || [];
   const query = els.citySearch.value.trim().toLowerCase();
   const cities = allCities.filter(city => city.toLowerCase().includes(query));
-  els.citySummary.textContent = `${state.selectedCities.size} of ${allCities.length} selected`;
 
-  if (!cities.length) {
+  const stateChecked = state.selectedCities.has(selectedState.name);
+  const selectedCount = state.selectedCities.size;
+  if (stateChecked) {
+    els.citySummary.textContent = selectedCount === 1 
+      ? "Entire State selected" 
+      : `Entire State + ${selectedCount - 1} cities`;
+  } else {
+    els.citySummary.textContent = `${selectedCount} of ${allCities.length} selected`;
+  }
+
+  const stateLabel = `Entire State (${selectedState.name})`;
+  let stateItemHtml = "";
+  if (!query || stateLabel.toLowerCase().includes(query)) {
+    stateItemHtml = `<label class="city-item" style="border-color: var(--primary); font-weight: bold;"><input type="checkbox" data-city="${esc(selectedState.name)}" ${stateChecked ? "checked" : ""}><span>${esc(stateLabel)}</span></label>`;
+  }
+
+  if (!cities.length && !stateItemHtml) {
     els.cityList.innerHTML = '<div class="empty-state">No cities match your search.</div>';
     return;
   }
 
-  els.cityList.innerHTML = cities
+  els.cityList.innerHTML = stateItemHtml + cities
     .map(city =>
       `<label class="city-item"><input type="checkbox" data-city="${esc(city)}" ${state.selectedCities.has(city) ? "checked" : ""}><span>${esc(city)}</span></label>`
     )
