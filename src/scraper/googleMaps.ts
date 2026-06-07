@@ -10,14 +10,14 @@ const RESULT_READY_SELECTOR = 'div[role="feed"], a.hfpxzc, a[href*="/maps/place/
 
 function r(min: number, max: number): number { return Math.floor(min + Math.random() * (max - min)); }
 const T = {
-  searchSettle:  () => r(1300, 3200),
-  detailSettle:  () => r(900,  2400),
-  scrollWait:    () => r(100,  380),
-  urlListWait:   () => r(500,  1400),
-  batchCooldown: () => r(4500, 12000),
-  placeJitter:   () => r(200,  800),
-  thinkingPause: () => r(2000, 6000),
-  retryBackoff:  (n: number) => r(1500 * (n + 1), 4500 * (n + 1)),
+  searchSettle:  () => r(800, 2000),
+  detailSettle:  () => r(600, 1600),
+  scrollWait:    () => r(80, 250),
+  urlListWait:   () => r(300, 900),
+  batchCooldown: () => r(3000, 8000),
+  placeJitter:   () => r(150, 500),
+  thinkingPause: () => r(1500, 4000),
+  retryBackoff:  (n: number) => r(1200 * (n + 1), 3500 * (n + 1)),
 };
 function sleep(ms: number): Promise<void> { return new Promise(resolve => setTimeout(resolve, ms)); }
 
@@ -303,13 +303,24 @@ async function extractWithRetry(browser: any, url: string, city: string, proxySe
 async function mapConcurrent<T, R>(items: T[], n: number, fn: (x: T, i: number) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
   let next = 0;
+  let abortError: Error | null = null;
   async function worker(): Promise<void> {
-    while (next < items.length) {
+    while (next < items.length && !abortError) {
       const i = next++;
-      results[i] = await fn(items[i], i);
+      try {
+        results[i] = await fn(items[i], i);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        if (msg === "CANCELLED" || msg === "PAUSED" || msg === "SKIPPED") {
+          abortError = err as Error;
+          return;
+        }
+        throw err;
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
+  if (abortError) throw abortError;
   return results;
 }
 
@@ -457,7 +468,10 @@ export async function createSingleContext(browser: any, proxySeed?: string): Pro
 
     const isHeavy = ["image", "media", "font"].includes(type);
 
-    if (isTracker || isHeavy) {
+    // Block stylesheets from non-Google domains to speed up page loads
+    const isExternalCss = type === "stylesheet" && !url.includes("google") && !url.includes("gstatic");
+
+    if (isTracker || isHeavy || isExternalCss) {
       route.abort().catch(() => {});
     } else {
       route.continue().catch(() => {});

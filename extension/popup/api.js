@@ -43,25 +43,35 @@ function authExpired() {
   }
 }
 
-async function refreshAccessToken(refreshToken) {
-  try {
-    const response = await fetch(`${API}/api/auth/refresh`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refreshToken }),
-    });
-    const data = await parseBody(response);
-    if (!response.ok) throw new Error("Refresh failed");
+let refreshPromise = null;
 
-    const auth = normalizeAuthPayload(data);
-    const existing = (await getLocal(["auth"]))?.auth || {};
-    await setLocal({ auth: { ...existing, ...auth, refreshToken: auth.refreshToken || existing.refreshToken } });
-    return true;
-  } catch {
-    await removeLocal(["auth"]);
-    authExpired();
-    return false;
-  }
+async function refreshAccessToken(refreshToken) {
+  if (refreshPromise) return refreshPromise;
+
+  refreshPromise = (async () => {
+    try {
+      const response = await fetch(`${API}/api/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken }),
+      });
+      const data = await parseBody(response);
+      if (!response.ok) throw new Error("Refresh failed");
+
+      const auth = normalizeAuthPayload(data);
+      const existing = (await getLocal(["auth"]))?.auth || {};
+      await setLocal({ auth: { ...existing, ...auth, refreshToken: auth.refreshToken || existing.refreshToken } });
+      return true;
+    } catch {
+      await removeLocal(["auth"]);
+      authExpired();
+      return false;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+
+  return refreshPromise;
 }
 
 async function request(path, options = {}, retry = true, requireAuth = true) {
@@ -154,6 +164,7 @@ export const api = {
   getHealth: () => request("/api/health", {}, false, false),
   getJobs: () => request("/api/jobs"),
   getJob: id => request(`/api/jobs/${id}`),
+  getJobErrors: id => request(`/api/jobs/${id}/errors`),
   startCampaign: payload => request("/api/jobs/maps", { method: "POST", body: JSON.stringify(payload) }),
   pauseJob: id => request(`/api/jobs/${id}/pause`, { method: "POST" }),
   resumeJob: id => request(`/api/jobs/${id}/resume`, { method: "POST" }),

@@ -1,11 +1,13 @@
 {
   "manifest_version": 3,
   "name": "LeadScraper Console",
-  "version": "2.1.0",
-  "description": "Extract business leads from local search - campaign mode, pause/resume, and a live data viewer.",
+  "version": "3.0.0",
+  "description": "Full-page lead scraping dashboard — campaign mode, multi-job monitoring, error logs, and live data viewer.",
   "action": {
-    "default_title": "LeadScraper Console",
-    "default_popup": "popup.html"
+    "default_title": "Open LeadScraper Dashboard"
+  },
+  "background": {
+    "service_worker": "background.js"
   },
   "permissions": [
     "storage",
@@ -18,6 +20,7 @@
   "web_accessible_resources": [
     {
       "resources": [
+        "dashboard.html",
         "viewer.html",
         "viewer/main.js",
         "shared/storage.js",

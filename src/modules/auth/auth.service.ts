@@ -63,14 +63,27 @@ export function loginUser(email: string, password: string, userAgent?: string | 
 export function refreshUserSession(rawRefreshToken: string, userAgent?: string | null): { user: SessionUser; tokens: AuthTokens } {
   const payload = verifyRefreshToken(rawRefreshToken);
   const tokenRecord = findRefreshToken(rawRefreshToken);
-  if (!tokenRecord || tokenRecord.revokedAt) throw new Error("Refresh token is invalid.");
+  if (!tokenRecord) throw new Error("Refresh token is invalid.");
+
+  if (tokenRecord.revokedAt) {
+    // Grace period of 20 seconds to allow concurrent requests/tabs to refresh safely
+    const revokedTime = new Date(tokenRecord.revokedAt).getTime();
+    const now = Date.now();
+    if (now - revokedTime > 20000) {
+      throw new Error("Refresh token is invalid.");
+    }
+  }
+
   if (tokenRecord.expiresAt <= new Date().toISOString()) throw new Error("Refresh token expired.");
   if (tokenRecord.userId !== payload.sub) throw new Error("Refresh token mismatch.");
 
   const user = findUserById(payload.sub);
   if (!user || !user.isActive) throw new Error("User not available.");
 
-  revokeRefreshToken(rawRefreshToken);
+  // Only revoke if not already revoked (to preserve the original revocation timestamp)
+  if (!tokenRecord.revokedAt) {
+    revokeRefreshToken(rawRefreshToken);
+  }
   const sessionUser = toSessionUser(user);
   return { user: sessionUser, tokens: issueTokens(sessionUser, userAgent) };
 }

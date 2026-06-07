@@ -16,12 +16,12 @@ export const CFG = {
 
   MAX_PER_RUN: num(process.env.MAX_PER_RUN, 120),
   MAX_JOB_HISTORY: num(process.env.MAX_JOB_HISTORY, 100),
-  DETAIL_CONCURRENCY: num(process.env.DETAIL_CONCURRENCY, 2),
+  DETAIL_CONCURRENCY: num(process.env.DETAIL_CONCURRENCY, 3),
 
   HEADLESS: bool(process.env.HEADLESS, true),
-  MAX_STAGNANT_ROUNDS: num(process.env.MAX_STAGNANT_ROUNDS, 14),
-  BATCH_SIZE: num(process.env.BATCH_SIZE, 10),
-  INTER_RUN_DELAY_MS: num(process.env.INTER_RUN_DELAY_MS, 9000),
+  MAX_STAGNANT_ROUNDS: num(process.env.MAX_STAGNANT_ROUNDS, 10),
+  BATCH_SIZE: num(process.env.BATCH_SIZE, 15),
+  INTER_RUN_DELAY_MS: num(process.env.INTER_RUN_DELAY_MS, 5000),
 
   ENRICH_PAGE_TIMEOUT_MS: num(process.env.ENRICH_PAGE_TIMEOUT_MS, 10000),
   ENRICH_SETTLE_MS: num(process.env.ENRICH_SETTLE_MS, 1500),

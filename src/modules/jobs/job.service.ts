@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { CFG } from "../../config";
 import { searchGoogleMaps, createBrowserContext } from "../../scraper/googleMaps";
-import { enrichRows } from "../../scraper/enricher";
 import { saveExport } from "../../storage/fileStore";
 import { filterNewRows, markRowsSeen } from "../../storage/dedupStore";
 import {
@@ -73,10 +72,15 @@ async function buildResult(
   runs: ScrapeJobResult["runs"],
   baseUrl: string,
 ): Promise<ScrapeJobResult> {
+  // 1. Save Clean (Deduplicated) Leads
   const { newRows, skippedCount } = await filterNewRows(rawRows);
   const csv = toCsv(newRows);
   const info = await saveExport(newRows, csv, exportLabel(request));
   await markRowsSeen(newRows);
+
+  // 2. Save Full (Including Duplicates) Leads
+  const fullCsv = toCsv(rawRows);
+  const fullInfo = await saveExport(rawRows, fullCsv, `${exportLabel(request)}-full`);
 
   return {
     query: campaignQueryLabel(request),
@@ -90,6 +94,13 @@ async function buildResult(
     files: {
       csvUrl: `${baseUrl}/exports/${info.fileBaseName}.csv`,
       jsonUrl: `${baseUrl}/exports/${info.fileBaseName}.json`,
+    },
+    fullCsv,
+    fullDownloadName: `${toSlug(exportLabel(request)) || "leads"}-full.csv`,
+    fullCount: rawRows.length,
+    fullFiles: {
+      csvUrl: `${baseUrl}/exports/${fullInfo.fileBaseName}.csv`,
+      jsonUrl: `${baseUrl}/exports/${fullInfo.fileBaseName}.json`,
     },
   };
 }
@@ -188,7 +199,17 @@ async function runCampaignSearches(
         processedRuns: runs.length,
         remainingSearches: searches.length - searchIndex - 1,
       });
-      await new Promise(resolve => setTimeout(resolve, delay));
+      // Interruptible sleep — check pause/cancel every 500ms
+      const sleepEnd = Date.now() + delay;
+      while (Date.now() < sleepEnd) {
+        if (isPauseRequested(job.id)) {
+          return { rows, runs, failed, paused: true, remaining: searches.slice(searchIndex + 1) };
+        }
+        if (isCancelRequested(job.id)) {
+          throw new Error("CANCELLED");
+        }
+        await new Promise(resolve => setTimeout(resolve, Math.min(500, sleepEnd - Date.now())));
+      }
     }
   }
 
@@ -228,6 +249,9 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
   inFlightJobs.add(jobId);
   setPauseRequested(jobId, false);
   setCancelRequested(jobId, false);
+  setSkipRequested(jobId, false);
+  // Small delay to ensure DB flag writes flush before the scraper reads them
+  await new Promise(resolve => setTimeout(resolve, 50));
   const rowsCollected = resumeState ? (resumeState.collectedRows?.length ?? 0) : 0;
   const processedRuns = resumeState ? (resumeState.completedRuns?.length ?? 0) : 0;
   const totalRuns = resumeState ? (processedRuns + (resumeState.remainingSearches?.length ?? 0)) : 0;
@@ -279,80 +303,6 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
 
     let finalRows = rows;
     let enrichedCount = 0;
-
-    if ((freshJob.request.enableEmailEnrichment || freshJob.request.enablePhoneEnrichment) && rows.length > 0) {
-      const startIndex = resumeState?.enrichmentIndex ?? 0;
-      let lastEnrichedIndex = startIndex;
-
-      updateJob(jobId, {
-        status: "running",
-        progress: {
-          stage: "enriching",
-          message: `Enriching ${rows.length} leads...`,
-          totalPlaces: rows.length,
-          processedPlaces: startIndex,
-          rowsCollected: rows.length,
-        },
-      });
-
-      const { browser, context } = await createBrowserContext(jobId);
-      try {
-        finalRows = await enrichRows(
-          context,
-          rows,
-          {
-            enableEmail: freshJob.request.enableEmailEnrichment,
-            enablePhone: freshJob.request.enablePhoneEnrichment,
-          },
-          (done, total, enriched) => {
-            enrichedCount = enriched;
-            lastEnrichedIndex = done;
-            updateJob(jobId, {
-              status: "running",
-              progress: {
-                stage: "enriching",
-                message: `${done}/${total} enriched - ${enriched} emails.`,
-                totalPlaces: total,
-                processedPlaces: done,
-                rowsCollected: rows.length,
-                enrichedCount: enriched,
-              },
-            });
-          },
-          startIndex,
-          () => isPauseRequested(jobId),
-          () => isCancelRequested(jobId),
-        );
-      } finally {
-        await context.close().catch(() => {});
-        await browser.close().catch(() => {});
-      }
-
-      if (isCancelRequested(jobId)) {
-        setCancelRequested(jobId, false);
-        saveResumeState(jobId, null);
-        throw new Error("CANCELLED");
-      }
-
-      if (isPauseRequested(jobId)) {
-        const state = checkpointState(freshJob, runs, finalRows, []);
-        state.enrichmentIndex = lastEnrichedIndex;
-        saveResumeState(jobId, state);
-        updateJob(jobId, {
-          status: "paused",
-          progress: {
-            stage: "paused",
-            message: `Paused - ${finalRows.length} rows saved, enriched ${lastEnrichedIndex}/${rows.length}.`,
-            totalPlaces: rows.length,
-            processedPlaces: lastEnrichedIndex,
-            rowsCollected: finalRows.length,
-            totalRuns: runs.length,
-            processedRuns: runs.length,
-          },
-        });
-        return;
-      }
-    }
 
     updateJob(jobId, {
       status: "running",

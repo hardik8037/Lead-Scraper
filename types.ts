@@ -81,6 +81,10 @@ export type ScrapeJobResult = {
     error: string | null;
   }>;
   files: { csvUrl: string; jsonUrl: string };
+  fullCsv?: string;
+  fullDownloadName?: string;
+  fullCount?: number;
+  fullFiles?: { csvUrl: string; jsonUrl: string };
 };
 
 export type PausedJobState = {
@@ -122,6 +126,8 @@ export type ScrapeJobListItem = {
   errorCount: number;
   downloadName: string | null;
   csvUrl: string | null;
+  fullDownloadName: string | null;
+  fullCsvUrl: string | null;
   error: string | null;
 };
 
