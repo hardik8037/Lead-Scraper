@@ -6,6 +6,7 @@ import db from "./db";
 import { CFG } from "../config";
 import { CampaignRequest, JobErrorEntry, PausedJobState, ScrapeJob, ScrapeJobResult } from "../types";
 import { toCsv } from "../utils/csv";
+import { mergeMasterLeads } from "./masterMerger";
 
 // ── Schema ────────────────────────────────────────────────────────────────
 db.exec(`
@@ -82,21 +83,32 @@ function rowToJob(row: Row): ScrapeJob {
   const resumeState = parseJson<PausedJobState | null>(row.resume_state_json, null);
   let result = parseJson<ScrapeJobResult | null>(row.result_json, null);
 
-  if (!result && resumeState && resumeState.collectedRows && resumeState.collectedRows.length > 0) {
-    result = {
-      query: row.query,
-      count: resumeState.collectedRows.length,
-      skippedDuplicates: 0,
-      enrichedCount: resumeState.collectedRows.filter(r => r.email).length,
-      rows: resumeState.collectedRows,
-      csv: toCsv(resumeState.collectedRows),
-      downloadName: `partial-${row.id.slice(0, 8)}.csv`,
-      runs: resumeState.completedRuns || [],
-      files: {
-        csvUrl: "",
-        jsonUrl: "",
-      },
-    };
+  if (resumeState && resumeState.collectedRows && resumeState.collectedRows.length > 0) {
+    if (!result || row.status === "running" || row.status === "paused" || row.status === "queued" || resumeState.collectedRows.length > (result.rows?.length || 0)) {
+      const mergedRows = mergeMasterLeads(resumeState.collectedRows, request.country);
+      const dupes = Math.max(0, resumeState.collectedRows.length - mergedRows.length);
+      result = {
+        query: row.query,
+        count: mergedRows.length,
+        skippedDuplicates: dupes,
+        enrichedCount: mergedRows.filter(r => Boolean(r.email)).length,
+        rows: mergedRows,
+        csv: toCsv(mergedRows),
+        downloadName: `partial-${row.id.slice(0, 8)}.csv`,
+        runs: resumeState.completedRuns || [],
+        files: {
+          csvUrl: "",
+          jsonUrl: "",
+        },
+        fullCsv: toCsv(resumeState.collectedRows),
+        fullDownloadName: `partial-${row.id.slice(0, 8)}-full.csv`,
+        fullCount: resumeState.collectedRows.length,
+        fullFiles: {
+          csvUrl: "",
+          jsonUrl: "",
+        },
+      };
+    }
   }
 
   return {
@@ -275,4 +287,33 @@ export function pruneJobs(maxJobs: number): void {
     for (const row of ids) del.run(row.id);
   });
   tx(doomed);
+}
+
+export function clearAllJobs(ownerUserId?: string | null): void {
+  if (typeof ownerUserId === "string") {
+    db.prepare("DELETE FROM jobs WHERE owner_user_id = ?").run(ownerUserId);
+  } else {
+    db.prepare("DELETE FROM jobs").run();
+  }
+}
+
+export function clearAllErrorLogs(ownerUserId?: string | null): void {
+  if (typeof ownerUserId === "string") {
+    db.prepare("UPDATE jobs SET error_log_json = '[]', error = NULL WHERE owner_user_id = ?").run(ownerUserId);
+  } else {
+    db.prepare("UPDATE jobs SET error_log_json = '[]', error = NULL").run();
+  }
+}
+
+export function skipEmailEnrichment(id: string): boolean {
+  const existing = getJob(id);
+  if (!existing) return false;
+  
+  existing.request.enableEmailEnrichment = false;
+  db.prepare(`UPDATE jobs SET request_json = @request_json, updated_at = @updated_at WHERE id = @id`).run({
+    id,
+    request_json: JSON.stringify(existing.request),
+    updated_at: new Date().toISOString()
+  });
+  return true;
 }

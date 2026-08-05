@@ -1,6 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { chromium } from "playwright";
+import { browserPool, metricsCollector } from "../../browser";
 import { CFG } from "../../config";
 import { searchGoogleMaps, createBrowserContext } from "../../scraper/googleMaps";
+import { searchDirectorySource, SourceType } from "../../scraper/directoryScraper";
+import { enrichRows } from "../../scraper/enricher";
+import { isKeywordAccurate } from "../../scraper/relevanceFilter";
+import { enrichExecutiveDetails } from "../../scraper/executiveEnricher";
+import { mergeMasterLeads } from "../../storage/masterMerger";
+import { verifyEmailDeliverability } from "../../utils/emailVerifier";
+import { verifyWhatsappNumber } from "../../utils/whatsappVerifier";
 import { saveExport } from "../../storage/fileStore";
 import { filterNewRows, markRowsSeen } from "../../storage/dedupStore";
 import {
@@ -105,6 +114,46 @@ async function buildResult(
   };
 }
 
+function isNetworkDisconnectedError(message: string): boolean {
+  const lower = (message || "").toLowerCase();
+  return (
+    lower.includes("err_internet_disconnected") ||
+    lower.includes("err_name_not_resolved") ||
+    lower.includes("err_connection_reset") ||
+    lower.includes("err_address_unreachable") ||
+    lower.includes("enotfound") ||
+    lower.includes("econnrefused") ||
+    lower.includes("fetch failed") ||
+    lower.includes("networkerror") ||
+    lower.includes("internet disconnected")
+  );
+}
+
+async function executeWithSelfHealing<T>(
+  fn: () => Promise<T>,
+  maxRetries: number = 3,
+  onRetry?: (attempt: number, error: Error) => void
+): Promise<T> {
+  let attempt = 0;
+  while (attempt < maxRetries) {
+    try {
+      return await fn();
+    } catch (err: any) {
+      attempt++;
+      const msg = String(err?.message || err);
+      if (msg === "CANCELLED" || msg === "PAUSED" || msg === "SKIPPED") {
+        throw err;
+      }
+      if (attempt >= maxRetries) {
+        throw err;
+      }
+      onRetry?.(attempt, err instanceof Error ? err : new Error(msg));
+      await new Promise(r => setTimeout(r, attempt * 1200));
+    }
+  }
+  return await fn();
+}
+
 async function runCampaignSearches(
   job: ScrapeJob,
   onProgress?: (progress: SearchRunProgress) => void,
@@ -147,26 +196,152 @@ async function runCampaignSearches(
         continue;
       }
 
-      const resultRows = await searchGoogleMaps(search, {
-        onProgress: progress =>
-          onProgress?.({
-            ...progress,
-            message: `${query}: ${progress.message}`,
-            rowsCollected: rows.length + progress.rowsCollected,
-            totalRuns,
-            processedRuns: runs.length,
-            currentQuery: query,
-            remainingSearches: searches.length - searchIndex,
-          }),
-        isPaused: () => isPauseRequested(job.id),
-        isSkipped: () => isSkipRequested(job.id),
-        isCancelled: () => isCancelRequested(job.id),
-        onError: (message, url) => addJobError(job.id, message, url),
-        proxySeed: `${job.id}:${searchIndex}`,
-      });
+      const sources = (job.request.sources && job.request.sources.length > 0) ? job.request.sources as SourceType[] : ["google_maps" as SourceType];
+      const runGoogleMaps = sources.includes("all" as SourceType) || sources.includes("google_maps" as SourceType);
+      const dirSources = sources.includes("all" as SourceType) ? ["yellowpages", "yelp", "clutch", "justdial"] as SourceType[] : sources.filter(s => s !== "google_maps");
 
-      rows.push(...resultRows);
-      runs.push({ query, count: resultRows.length, status: "completed", error: null });
+      let resultRows: LeadRecord[] = [];
+      let hadError: string | null = null;
+
+      if (runGoogleMaps) {
+        try {
+          const mapsRows = await executeWithSelfHealing(
+            async () => searchGoogleMaps(search, {
+              onProgress: progress => {
+                const liveNewRows = progress.latestRows && progress.latestRows.length > 0 ? progress.latestRows : [];
+                const combinedRows = [...rows, ...resultRows, ...liveNewRows];
+                if (liveNewRows.length > 0) {
+                  saveResumeState(job.id, checkpointState(job, runs, combinedRows, searches.slice(searchIndex)));
+                }
+                const liveEmails = combinedRows.filter(r => Boolean(r.email)).length;
+                onProgress?.({
+                  ...progress,
+                  message: `${query}: ${progress.message}`,
+                  rowsCollected: combinedRows.length,
+                  enrichedCount: liveEmails,
+                  totalRuns,
+                  processedRuns: runs.length,
+                  currentQuery: query,
+                  remainingSearches: searches.length - searchIndex,
+                });
+              },
+              isPaused: () => isPauseRequested(job.id),
+              isSkipped: () => isSkipRequested(job.id),
+              isCancelled: () => isCancelRequested(job.id),
+              onError: (message, url) => addJobError(job.id, message, url),
+              proxySeed: `${job.id}:${searchIndex}`,
+              skipUrls: new Set(rows.map(r => r.mapsUrl).filter(Boolean) as string[]),
+            }),
+            3,
+            (attempt, err) => {
+              onProgress?.({
+                stage: "collecting-results",
+                message: `⚠️ Self-healing retry ${attempt}/3 for ${query}: ${err.message}`,
+                totalPlaces: 0,
+                processedPlaces: 0,
+                rowsCollected: rows.length + resultRows.length,
+                totalRuns,
+                processedRuns: runs.length,
+                currentQuery: query,
+                remainingSearches: searches.length - searchIndex,
+              });
+            }
+          );
+          resultRows.push(...mapsRows);
+        } catch (err: any) {
+          const msg = err instanceof Error ? err.message : String(err || "Unknown");
+          if (msg === "CANCELLED") {
+            throw err;
+          }
+          if (msg === "PAUSED") {
+            return { rows, runs, failed, paused: true, remaining: searches.slice(searchIndex) };
+          }
+          if (msg === "SKIPPED") {
+            setSkipRequested(job.id, false);
+            hadError = "Skipped by user";
+          } else if (isNetworkDisconnectedError(msg)) {
+            addJobError(job.id, `Internet disconnected (${msg}). Auto-pausing job.`);
+            return { rows, runs, failed, paused: true, remaining: searches.slice(searchIndex) };
+          } else {
+            hadError = msg;
+            addJobError(job.id, `Google Maps error: ${msg}`);
+          }
+        }
+      }
+
+      if (dirSources.length > 0) {
+        try {
+          const dirRows = await executeWithSelfHealing(
+            async () => searchDirectorySource(dirSources, search, {
+              onProgress: progress => {
+                const liveNewRows = progress.latestRows && progress.latestRows.length > 0 ? progress.latestRows : [];
+                const combinedRows = [...rows, ...resultRows, ...liveNewRows];
+                if (liveNewRows.length > 0) {
+                  saveResumeState(job.id, checkpointState(job, runs, combinedRows, searches.slice(searchIndex)));
+                }
+                const liveEmails = combinedRows.filter(r => Boolean(r.email)).length;
+                onProgress?.({
+                  ...progress,
+                  message: `${query}: ${progress.message}`,
+                  rowsCollected: combinedRows.length,
+                  enrichedCount: liveEmails,
+                  totalRuns,
+                  processedRuns: runs.length,
+                  currentQuery: query,
+                  remainingSearches: searches.length - searchIndex,
+                });
+              },
+              isPaused: () => isPauseRequested(job.id),
+              isSkipped: () => isSkipRequested(job.id),
+              isCancelled: () => isCancelRequested(job.id),
+              onError: (message, url) => addJobError(job.id, message, url),
+              proxySeed: `${job.id}:${searchIndex}-dir`,
+            }),
+            3,
+            (attempt, err) => {
+              onProgress?.({
+                stage: "collecting-results",
+                message: `⚠️ Self-healing directory retry ${attempt}/3 for ${query}: ${err.message}`,
+                totalPlaces: 0,
+                processedPlaces: 0,
+                rowsCollected: rows.length + resultRows.length,
+                totalRuns,
+                processedRuns: runs.length,
+                currentQuery: query,
+                remainingSearches: searches.length - searchIndex,
+              });
+            }
+          );
+          resultRows.push(...dirRows);
+        } catch (err: any) {
+          const msg = err instanceof Error ? err.message : String(err || "Unknown");
+          if (msg === "CANCELLED") {
+            throw err;
+          }
+          if (msg === "PAUSED") {
+            return { rows, runs, failed, paused: true, remaining: searches.slice(searchIndex) };
+          }
+          if (msg === "SKIPPED") {
+            setSkipRequested(job.id, false);
+            hadError = "Skipped by user";
+          } else if (isNetworkDisconnectedError(msg)) {
+            addJobError(job.id, `Internet disconnected (${msg}). Auto-pausing job.`);
+            return { rows, runs, failed, paused: true, remaining: searches.slice(searchIndex) };
+          } else {
+            hadError = msg;
+            addJobError(job.id, `Directory error: ${msg}`);
+          }
+        }
+      }
+
+      const filtered = resultRows.filter(row => isKeywordAccurate(row, search.category));
+      rows.push(...filtered);
+      if (hadError && filtered.length === 0) {
+        failed += 1;
+        runs.push({ query, count: 0, status: "failed", error: hadError });
+      } else {
+        runs.push({ query, count: filtered.length, status: "completed", error: hadError });
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown";
       if (message === "CANCELLED") {
@@ -178,6 +353,9 @@ async function runCampaignSearches(
       if (message === "SKIPPED") {
         setSkipRequested(job.id, false);
         runs.push({ query, count: 0, status: "failed", error: "Skipped by user" });
+      } else if (isNetworkDisconnectedError(message)) {
+        addJobError(job.id, `Internet disconnected (${message}). Auto-pausing job.`);
+        return { rows, runs, failed, paused: true, remaining: searches.slice(searchIndex) };
       } else {
         failed += 1;
         addJobError(job.id, message);
@@ -285,11 +463,19 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
     if (paused) {
       const state = checkpointState(freshJob, runs, rows, remaining);
       saveResumeState(jobId, state);
+
+      const latestError = freshJob.errorLog?.[freshJob.errorLog.length - 1]?.message || "";
+      const isNet = isNetworkDisconnectedError(latestError);
+
+      const msg = isNet
+        ? `Paused automatically: Internet disconnected. ${rows.length} rows saved, ${remaining.length} searches left. Click Resume when back online.`
+        : `Paused - ${rows.length} rows saved, ${remaining.length} searches left.`;
+
       updateJob(jobId, {
         status: "paused",
         progress: {
           stage: "paused",
-          message: `Paused - ${rows.length} rows saved, ${remaining.length} searches left.`,
+          message: msg,
           totalPlaces: 0,
           processedPlaces: 0,
           rowsCollected: rows.length,
@@ -304,14 +490,96 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
     let finalRows = rows;
     let enrichedCount = 0;
 
+    if (freshJob.request.enableEmailEnrichment !== false) {
+      updateJob(jobId, {
+        status: "running",
+        progress: {
+          stage: "enriching",
+          message: "Enriching email addresses from business websites...",
+          totalPlaces: finalRows.length,
+          processedPlaces: 0,
+          rowsCollected: finalRows.length,
+          totalRuns: runs.length,
+          processedRuns: runs.length,
+        },
+      });
+
+      try {
+        const worker = await browserPool.acquire("enrichment");
+        const browser = worker.browser;
+        const enrichCtx = await browser.newContext();
+        metricsCollector.attachNetworkTracker(enrichCtx);
+        try {
+          finalRows = await enrichRows(
+            enrichCtx,
+            rows,
+            { enableEmail: true, enablePhone: false },
+            (done, total, enriched) => {
+              enrichedCount = enriched;
+              updateJob(jobId, {
+                status: "running",
+                progress: {
+                  stage: "enriching",
+                  message: `Enriched ${done}/${total} websites (${enriched} emails found).`,
+                  totalPlaces: total,
+                  processedPlaces: done,
+                  rowsCollected: finalRows.length,
+                  totalRuns: runs.length,
+                  processedRuns: runs.length,
+                  enrichedCount: enriched,
+                },
+              });
+            },
+            0,
+            () => isPauseRequested(jobId),
+            () => isCancelRequested(jobId),
+            () => {
+               const currentJob = getJob(jobId);
+               return currentJob?.request?.enableEmailEnrichment === false;
+            }
+          );
+        } finally {
+          await enrichCtx.close().catch(() => {});
+          worker.release();
+        }
+      } catch (err) {
+        console.error("Email enrichment stage warning:", err);
+      }
+    }
+
+    finalRows = mergeMasterLeads(finalRows, freshJob.request.country);
+
+    finalRows = await Promise.all(finalRows.map(async row => {
+      const wa = verifyWhatsappNumber(row.phone || row.mapsPhone || row.websitePhone, freshJob.request.country);
+      let emailStatus = row.emailStatus || "";
+      if (row.email && !emailStatus) {
+        const ver = await verifyEmailDeliverability(row.email);
+        emailStatus = ver.status;
+      }
+      return {
+        ...row,
+        hasWhatsapp: wa.hasWhatsapp,
+        whatsappUrl: wa.whatsappUrl,
+        emailStatus: emailStatus || (row.email ? "valid" : "unverified"),
+      };
+    }));
+
+    if (freshJob.request.whatsappOnly) {
+      finalRows = finalRows.filter(row => row.hasWhatsapp === "Yes");
+    }
+
+    const totalFinalEmails = finalRows.filter(r => Boolean(r.email)).length;
+    enrichedCount = Math.max(enrichedCount, totalFinalEmails);
+
     updateJob(jobId, {
       status: "running",
       progress: {
         stage: "saving-export",
-        message: "Saving results...",
+        message: `Consolidated ${finalRows.length} master leads across networks...`,
         totalPlaces: finalRows.length,
         processedPlaces: finalRows.length,
         rowsCollected: finalRows.length,
+        enrichedCount,
         totalRuns: runs.length,
         processedRuns: runs.length,
       },

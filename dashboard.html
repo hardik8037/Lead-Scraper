@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Enterprise Automation Console</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root {
+            --bg-color: #0b0f19;
+            --panel-bg: rgba(20, 26, 43, 0.7);
+            --panel-border: rgba(255, 255, 255, 0.05);
+            --text-main: #e2e8f0;
+            --text-dim: #94a3b8;
+            --accent: #3b82f6;
+            --status-ok: #10b981;
+            --status-warn: #f59e0b;
+            --status-err: #ef4444;
+            --font-main: 'Inter', sans-serif;
+            --font-mono: 'JetBrains Mono', monospace;
+        }
+
+        body {
+            margin: 0;
+            padding: 2rem;
+            background: var(--bg-color);
+            background-image: radial-gradient(circle at 50% -20%, rgba(59, 130, 246, 0.15) 0%, transparent 50%),
+                              radial-gradient(circle at -20% 50%, rgba(16, 185, 129, 0.05) 0%, transparent 50%);
+            color: var(--text-main);
+            font-family: var(--font-main);
+            -webkit-font-smoothing: antialiased;
+            min-height: 100vh;
+        }
+
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            margin-bottom: 2rem;
+        }
+
+        .header-title h1 {
+            margin: 0;
+            font-size: 1.8rem;
+            font-weight: 800;
+            background: linear-gradient(to right, #fff, #94a3b8);
+            -webkit-background-clip: text;
+            background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .header-title p {
+            margin: 0.25rem 0 0 0;
+            color: var(--text-dim);
+            font-size: 0.9rem;
+        }
+
+        .status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0.5rem 1rem;
+            border-radius: 9999px;
+            background: rgba(16, 185, 129, 0.1);
+            border: 1px solid rgba(16, 185, 129, 0.2);
+            font-size: 0.85rem;
+            font-weight: 600;
+            color: var(--status-ok);
+            box-shadow: 0 0 15px rgba(16, 185, 129, 0.1);
+        }
+        .status-pill.offline {
+            background: rgba(239, 68, 68, 0.1);
+            border-color: rgba(239, 68, 68, 0.2);
+            color: var(--status-err);
+            box-shadow: 0 0 15px rgba(239, 68, 68, 0.1);
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: currentColor;
+            box-shadow: 0 0 8px currentColor;
+            animation: pulse 2s infinite;
+        }
+        @keyframes pulse { 0% { opacity: 1; transform: scale(1); } 50% { opacity: 0.5; transform: scale(0.8); } 100% { opacity: 1; transform: scale(1); } }
+
+        /* Lifetime Stats */
+        .lifetime-stats {
+            display: flex;
+            gap: 1.5rem;
+            margin-top: 1rem;
+        }
+        .lifetime-stat {
+            font-family: var(--font-mono);
+            font-size: 0.85rem;
+            color: var(--accent);
+            background: rgba(59, 130, 246, 0.1);
+            padding: 0.35rem 0.75rem;
+            border-radius: 6px;
+            border: 1px solid rgba(59, 130, 246, 0.2);
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(12, 1fr);
+            gap: 1.5rem;
+        }
+
+        .panel {
+            background: var(--panel-bg);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid var(--panel-border);
+            border-radius: 16px;
+            padding: 1.5rem;
+            box-shadow: 0 4px 24px -1px rgba(0,0,0,0.2);
+        }
+
+        /* KPIs */
+        .kpi-row { grid-column: span 12; display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.5rem; }
+        .kpi-card { display: flex; flex-direction: column; }
+        .kpi-label { font-size: 0.75rem; font-weight: 700; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.75rem; }
+        .kpi-value { font-size: 2.5rem; font-weight: 800; font-family: var(--font-mono); line-height: 1; }
+        .kpi-value.blue { color: #3b82f6; text-shadow: 0 0 20px rgba(59,130,246,0.4); }
+        .kpi-value.green { color: #10b981; text-shadow: 0 0 20px rgba(16,185,129,0.4); }
+        .kpi-value.orange { color: #f59e0b; text-shadow: 0 0 20px rgba(245,158,11,0.4); }
+        .kpi-sub { font-size: 0.75rem; color: var(--text-dim); margin-top: 0.5rem; }
+
+        /* Main Content */
+        .charts-col { grid-column: span 8; display: flex; flex-direction: column; gap: 1.5rem; }
+        .side-col { grid-column: span 4; display: flex; flex-direction: column; gap: 1.5rem; }
+        
+        .panel-header { font-size: 0.85rem; font-weight: 700; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 1rem; }
+        
+        .chart-container { position: relative; height: 200px; width: 100%; }
+        
+        /* Table */
+        table { width: 100%; border-collapse: collapse; text-align: left; font-size: 0.85rem; }
+        th { color: var(--text-dim); font-weight: 600; padding: 0.75rem 0; border-bottom: 1px solid var(--panel-border); font-size: 0.75rem; text-transform: uppercase; }
+        td { padding: 1rem 0; border-bottom: 1px solid rgba(255,255,255,0.02); }
+        tr:last-child td { border-bottom: none; }
+        .empty-state { color: var(--text-dim); font-style: italic; padding: 2rem 0; text-align: center; }
+
+        /* Campaigns */
+        .campaign-item { background: rgba(0,0,0,0.2); border: 1px solid var(--panel-border); border-radius: 8px; padding: 1rem; margin-bottom: 0.75rem; display: flex; flex-direction: column; gap: 0.75rem; }
+        .campaign-item:last-child { margin-bottom: 0; }
+        .campaign-header { display: flex; justify-content: space-between; align-items: flex-start; }
+        .campaign-title { font-weight: 600; font-size: 0.95rem; }
+        .campaign-id { color: var(--text-dim); font-family: var(--font-mono); font-size: 0.75rem; margin-left: 0.5rem; }
+        .campaign-stats { display: flex; gap: 1rem; font-size: 0.8rem; color: var(--text-dim); }
+        .campaign-stats span strong { color: var(--text-main); }
+        .campaign-msg { font-family: var(--font-mono); font-size: 0.75rem; color: var(--accent); background: rgba(59,130,246,0.1); padding: 0.5rem; border-radius: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        
+        /* Controls */
+        .controls { display: flex; gap: 0.5rem; }
+        .btn { background: rgba(255,255,255,0.05); border: 1px solid var(--panel-border); color: var(--text-main); padding: 0.35rem 0.75rem; border-radius: 6px; font-size: 0.75rem; font-weight: 600; cursor: pointer; transition: all 0.2s; }
+        .btn:hover { background: rgba(255,255,255,0.1); }
+        .btn-play:hover { background: rgba(16,185,129,0.2); color: var(--status-ok); border-color: rgba(16,185,129,0.3); }
+        .btn-pause:hover { background: rgba(245,158,11,0.2); color: var(--status-warn); border-color: rgba(245,158,11,0.3); }
+        .btn-stop:hover { background: rgba(239,68,68,0.2); color: var(--status-err); border-color: rgba(239,68,68,0.3); }
+
+        .badge { padding: 0.25rem 0.5rem; border-radius: 4px; font-size: 0.7rem; font-weight: 700; text-transform: uppercase; }
+        .badge-running { background: rgba(59,130,246,0.2); color: #60a5fa; border: 1px solid rgba(59,130,246,0.3); }
+        .badge-paused { background: rgba(245,158,11,0.2); color: #fbbf24; border: 1px solid rgba(245,158,11,0.3); }
+        .badge-queued { background: rgba(148,163,184,0.2); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.3); }
+        .badge-completed { background: rgba(16,185,129,0.2); color: #34d399; border: 1px solid rgba(16,185,129,0.3); }
+        .badge-failed { background: rgba(239,68,68,0.2); color: #f87171; border: 1px solid rgba(239,68,68,0.3); }
+
+        /* Terminal */
+        .terminal { background: #000; border-radius: 8px; padding: 1rem; font-family: var(--font-mono); font-size: 0.75rem; color: #a3a3a3; height: 300px; overflow-y: auto; border: 1px solid var(--panel-border); box-shadow: inset 0 0 20px rgba(0,0,0,0.5); display: flex; flex-direction: column; gap: 0.25rem; }
+        .term-line { display: flex; gap: 0.5rem; line-height: 1.4; animation: slideIn 0.2s ease-out; }
+        @keyframes slideIn { from { opacity: 0; transform: translateX(-5px); } to { opacity: 1; transform: translateX(0); } }
+        .term-time { color: #525252; min-width: 65px; }
+        .term-msg { word-break: break-all; }
+        .term-msg.info { color: #60a5fa; }
+        .term-msg.warn { color: #fbbf24; }
+        .term-msg.err { color: #f87171; }
+        .term-msg.success { color: #34d399; }
+        .terminal::-webkit-scrollbar { width: 6px; }
+        .terminal::-webkit-scrollbar-thumb { background: #333; border-radius: 3px; }
+
+        /* Alerts */
+        #alert-banner { display: none; background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.3); color: #f87171; padding: 1rem; border-radius: 8px; margin-bottom: 1.5rem; font-weight: 600; align-items: center; gap: 0.75rem; animation: pulse-border 2s infinite; }
+        @keyframes pulse-border { 0% { box-shadow: 0 0 0 rgba(239,68,68,0); } 50% { box-shadow: 0 0 20px rgba(239,68,68,0.3); } 100% { box-shadow: 0 0 0 rgba(239,68,68,0); } }
+    </style>
+</head>
+<body>
+    <div id="alert-banner">⚠️ <span id="alert-msg">System alert</span></div>
+    <div class="header">
+        <div class="header-title">
+            <h1>Enterprise Automation Console</h1>
+            <p>Platform infrastructure telemetry & orchestration</p>
+            <div class="lifetime-stats">
+                <div class="lifetime-stat">Total Lifetime Jobs: <strong id="life-jobs">0</strong></div>
+                <div class="lifetime-stat">Total Lifetime Leads: <strong id="life-leads">0</strong></div>
+            </div>
+        </div>
+        <div class="status-pill" id="conn-status">
+            <span class="status-dot"></span> <span id="conn-text">Connecting...</span>
+        </div>
+    </div>
+    <div class="grid">
+        <div class="kpi-row">
+            <div class="panel kpi-card"><div class="kpi-label">Active Browsers</div><div class="kpi-value blue" id="kpi-total">0</div><div class="kpi-sub">Total instances in memory</div></div>
+            <div class="panel kpi-card"><div class="kpi-label">Scraping Workers</div><div class="kpi-value orange" id="kpi-busy">0</div><div class="kpi-sub">Currently executing tasks</div></div>
+            <div class="panel kpi-card"><div class="kpi-label">Proxy Health</div><div class="kpi-value green" id="kpi-proxy">0/0</div><div class="kpi-sub">Healthy vs Total Proxies</div></div>
+            <div class="panel kpi-card"><div class="kpi-label">Platform Uptime</div><div class="kpi-value" style="color: #f8fafc;" id="kpi-uptime">00:00:00</div><div class="kpi-sub">Continuous operation time</div></div>
+        </div>
+        <div class="charts-col">
+            <div class="panel"><div class="panel-header">Workload Trajectory</div><div class="chart-container"><canvas id="workloadChart"></canvas></div></div>
+            <div class="panel"><div class="panel-header">Active Campaigns</div><div id="campaigns-list"><div class="empty-state">No active campaigns.</div></div></div>
+            <div class="panel"><div class="panel-header">Domain Telemetry</div>
+                <table>
+                    <thead><tr><th>Target Domain</th><th>Success Rate</th><th>Avg Latency</th><th>Anomalies</th></tr></thead>
+                    <tbody id="telemetry-body"><tr><td colspan="4" class="empty-state">Awaiting network traffic...</td></tr></tbody>
+                </table>
+            </div>
+        </div>
+        <div class="side-col">
+            <div class="panel"><div class="panel-header">Hardware & Network I/O</div><div class="chart-container"><canvas id="hwChart"></canvas></div></div>
+            <div class="panel" style="flex: 1;"><div class="panel-header">Live System Logs</div><div class="terminal" id="term-out"></div></div>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = 'http://127.0.0.1:3030/api';
+        let previousState = null;
+
+        const formatUptime = (secs) => [Math.floor(secs/3600), Math.floor((secs%3600)/60), Math.floor(secs%60)].map(v => v.toString().padStart(2, '0')).join(':');
+        
+        const addLog = (msg, type = 'info') => {
+            const term = document.getElementById('term-out');
+            const d = new Date();
+            const time = `${d.getHours().toString().padStart(2,'0')}:${d.getMinutes().toString().padStart(2,'0')}:${d.getSeconds().toString().padStart(2,'0')}`;
+            const div = document.createElement('div');
+            div.className = 'term-line';
+            div.innerHTML = `<span class="term-time">[${time}]</span><span class="term-msg ${type}">${msg}</span>`;
+            term.appendChild(div);
+            if (term.childNodes.length > 100) term.removeChild(term.firstChild);
+            term.scrollTop = term.scrollHeight;
+        };
+
+        Chart.defaults.color = '#94a3b8';
+        Chart.defaults.font.family = "'Inter', sans-serif";
+        const commonOptions = { responsive: true, maintainAspectRatio: false, animation: { duration: 0 }, plugins: { legend: { position: 'top', align: 'end', labels: { boxWidth: 8, usePointStyle: true } } }, scales: { x: { display: false }, y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.05)' }, border: { display: false } } }, elements: { point: { radius: 0 }, line: { tension: 0.4, borderWidth: 2 } } };
+
+        const workloadChart = new Chart(document.getElementById('workloadChart').getContext('2d'), {
+            type: 'line', data: { labels: Array(30).fill(''), datasets: [ { label: 'Active Workers', data: Array(30).fill(0), borderColor: '#3b82f6', backgroundColor: 'rgba(59,130,246,0.1)', fill: true }, { label: 'Wait Queue', data: Array(30).fill(0), borderColor: '#ef4444', borderDash: [5,5] } ] }, options: commonOptions
+        });
+
+        const hwChart = new Chart(document.getElementById('hwChart').getContext('2d'), {
+            type: 'line', data: { labels: Array(30).fill(''), datasets: [ 
+                { label: 'CPU %', data: Array(30).fill(0), borderColor: '#10b981', yAxisID: 'y' }, 
+                { label: 'RAM %', data: Array(30).fill(0), borderColor: '#8b5cf6', yAxisID: 'y' },
+                { label: 'Net (MB/s)', data: Array(30).fill(0), borderColor: '#06b6d4', backgroundColor: 'rgba(6, 182, 212, 0.1)', fill: true, yAxisID: 'y1' }
+            ] }, options: { ...commonOptions, scales: { 
+                 x: { display: false }, 
+                 y: { type: 'linear', display: true, position: 'left', beginAtZero: true, max: 100, grid: { color: 'rgba(255,255,255,0.05)' }, border: { display: false } },
+                 y1: { type: 'linear', display: true, position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, border: { display: false } }
+            } }
+        });
+
+        window.controlJob = async (id, action) => {
+            try {
+                addLog(`Sending ${action.toUpperCase()} command to job #${id.substring(0,6)}...`, 'info');
+                const res = await fetch(`${API_BASE}/jobs/${id}/${action}`, { method: 'POST' });
+                if (!res.ok) throw new Error('Request failed');
+                addLog(`Command accepted for #${id.substring(0,6)}`, 'success');
+            } catch (err) { addLog(`Failed to ${action} job #${id.substring(0,6)}`, 'err'); }
+        };
+
+        window.downloadCsv = async (id) => {
+            try {
+                addLog(`Fetching CSV data for job #${id.substring(0,6)}...`, 'info');
+                const res = await fetch(`${API_BASE}/jobs/${id}`);
+                if (!res.ok) throw new Error('Failed to fetch job data');
+                const job = await res.json();
+                const csv = job.result?.csv || job.csvUrl || job.result?.fullCsv;
+                if (!csv) throw new Error('No CSV data available yet');
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const filename = job.result?.downloadName || `leads-${id.substring(0,8)}.csv`;
+                Object.assign(document.createElement('a'), { href: url, download: filename }).click();
+                URL.revokeObjectURL(url);
+                addLog(`Downloaded CSV for #${id.substring(0,6)}`, 'success');
+            } catch (err) { addLog(`Failed to download CSV for #${id.substring(0,6)}: ${err.message}`, 'err'); }
+        };
+
+        const getStatusBadge = (status) => {
+            const map = { 'running': 'badge-running', 'paused': 'badge-paused', 'queued': 'badge-queued', 'completed': 'badge-completed', 'failed': 'badge-failed' };
+            return `<span class="badge ${map[status] || 'badge-queued'}">${status}</span>`;
+        };
+
+        async function poll() {
+            try {
+                const res = await fetch(`${API_BASE}/platform/metrics`);
+                if (!res.ok) throw new Error("Offline");
+                const { success, data } = await res.json();
+                
+                if (success) {
+                    const conn = document.getElementById('conn-status');
+                    conn.classList.remove('offline');
+                    document.getElementById('conn-text').innerText = 'Live Sync';
+
+                    const p = data.pool;
+                    const sys = data.system;
+                    
+                    document.getElementById('kpi-total').innerText = p.total;
+                    document.getElementById('kpi-busy').innerText = p.busy;
+                    document.getElementById('kpi-proxy').innerText = data.proxies.total > 0 ? `${data.proxies.healthy}/${data.proxies.total}` : 'Local IP';
+                    document.getElementById('kpi-uptime').innerText = formatUptime(sys.uptime);
+                    
+                    if (data.lifetime) {
+                        document.getElementById('life-jobs').innerText = data.lifetime.totalJobs.toLocaleString();
+                        document.getElementById('life-leads').innerText = data.lifetime.totalLeads.toLocaleString();
+                    }
+
+                    const alertBanner = document.getElementById('alert-banner');
+                    const cpuLoad = (sys.loadAvg[0] / sys.cpus) * 100;
+                    if (cpuLoad > 90) { alertBanner.style.display = 'flex'; document.getElementById('alert-msg').innerText = `CRITICAL: CPU Load is extremely high (${cpuLoad.toFixed(1)}%)`; }
+                    else if (data.proxies.total > 0 && data.proxies.healthy === 0) { alertBanner.style.display = 'flex'; document.getElementById('alert-msg').innerText = 'CRITICAL: Proxy pool completely exhausted.'; }
+                    else { alertBanner.style.display = 'none'; }
+
+                    workloadChart.data.datasets[0].data.shift(); workloadChart.data.datasets[0].data.push(p.busy);
+                    workloadChart.data.datasets[1].data.shift(); workloadChart.data.datasets[1].data.push(p.queuedJobs);
+                    workloadChart.update();
+
+                    const ramPct = ((sys.totalMem - sys.freeMem) / sys.totalMem) * 100;
+                    hwChart.data.datasets[0].data.shift(); hwChart.data.datasets[0].data.push(Math.min(cpuLoad, 100));
+                    hwChart.data.datasets[1].data.shift(); hwChart.data.datasets[1].data.push(ramPct);
+                    hwChart.data.datasets[2].data.shift(); hwChart.data.datasets[2].data.push(data.telemetry?.network?.currentMBps || 0);
+                    hwChart.update();
+
+                    const list = document.getElementById('campaigns-list');
+                    if (data.jobs && data.jobs.length > 0) {
+                        list.innerHTML = data.jobs.map(job => {
+                            const req = job.request || {};
+                            const prog = job.progress || {};
+                            const title = req.queries ? `${req.queries.length} queries` : (req.categories ? `${req.categories.length} categories × ${req.cities?.length || 0} cities` : 'Custom search');
+                            const leads = prog.rowsCollected || 0;
+                            const msg = prog.message || 'Initializing...';
+                            const isRunning = job.status === 'running' || job.status === 'queued';
+                            const isPaused = job.status === 'paused';
+                            
+                            return `<div class="campaign-item">
+                                <div class="campaign-header"><div class="campaign-title">${title} <span class="campaign-id">#${job.id.substring(0,8)}</span></div>${getStatusBadge(job.status)}</div>
+                                <div class="campaign-stats"><span>Extracted: <strong>${leads} leads</strong></span><span>Steps: <strong>${prog.processedPlaces || 0} / ${prog.totalPlaces || 0}</strong></span></div>
+                                <div class="campaign-msg">${msg}</div>
+                                <div class="controls">
+                                    <button class="btn btn-play" style="background: rgba(16, 185, 129, 0.2); color: #10b981; border-color: rgba(16, 185, 129, 0.3);" onclick="downloadCsv('${job.id}')">💾 Download CSV</button>
+                                    ${isRunning ? `<button class="btn btn-pause" onclick="controlJob('${job.id}', 'pause')">⏸️ Pause</button>` : ''}
+                                    ${isPaused ? `<button class="btn btn-play" onclick="controlJob('${job.id}', 'resume')">▶️ Resume</button>` : ''}
+                                    ${isRunning || isPaused ? `<button class="btn btn-stop" onclick="controlJob('${job.id}', 'cancel')">⏹️ Cancel</button>` : ''}
+                                    ${(isRunning || isPaused) && job.request.enableEmailEnrichment ? `<button class="btn btn-play" style="background: rgba(168, 85, 247, 0.2); color: #c084fc; border-color: rgba(168, 85, 247, 0.3);" onclick="controlJob('${job.id}', 'skip-enrichment')">⏭️ Skip Enrichment</button>` : ''}
+                                </div>
+                            </div>`;
+                        }).join('');
+                    } else { list.innerHTML = '<div class="empty-state">No active campaigns.</div>'; }
+
+                    const tbody = document.getElementById('telemetry-body');
+                    const reqs = data.telemetry?.requests || {};
+                    const errs = data.telemetry?.errors || {};
+                    const rows = Object.keys(reqs).map(domain => {
+                        const r = reqs[domain];
+                        const domainErrs = errs[domain] || {};
+                        const totalErrors = Object.values(domainErrs).reduce((a,b) => a+b, 0);
+                        const totalReq = r.success + totalErrors;
+                        const rate = totalReq > 0 ? Math.round((r.success / totalReq) * 100) : 0;
+                        const avgLat = totalReq > 0 ? Math.round(r.duration / totalReq) : 0;
+                        const anomalyStr = Object.entries(domainErrs).filter(([k,v]) => v > 0).map(([k,v]) => `<span style="color:#f87171">${k}:${v}</span>`).join(', ') || '-';
+                        return `<tr><td style="font-weight:600">${domain}</td><td><div style="display:flex;align-items:center;gap:0.5rem"><div style="width:50px;height:4px;background:rgba(255,255,255,0.1);border-radius:2px;overflow:hidden"><div style="width:${rate}%;height:100%;background:${rate > 80 ? '#10b981' : (rate > 50 ? '#f59e0b' : '#ef4444')}"></div></div>${rate}%</div></td><td style="font-family:var(--font-mono)">${avgLat}ms</td><td>${anomalyStr}</td></tr>`;
+                    });
+                    tbody.innerHTML = rows.length ? rows.join('') : '<tr><td colspan="4" class="empty-state">Awaiting network traffic...</td></tr>';
+
+                    if (previousState) {
+                        const prevP = previousState.pool;
+                        if (p.queuedJobs > prevP.queuedJobs) addLog(`Queue Spike: +${p.queuedJobs - prevP.queuedJobs} task(s) added to wait list.`, 'warn');
+                        if (p.busy > prevP.busy) addLog(`Worker Dispatched: Scraping actively on ${p.busy} browsers.`);
+                        if (data.jobs && previousState.jobs) {
+                            data.jobs.forEach(job => {
+                                const prevJob = previousState.jobs.find(j => j.id === job.id);
+                                if (!prevJob) addLog(`New campaign detected: #${job.id.substring(0,6)}`);
+                                else {
+                                    if (job.status !== prevJob.status) addLog(`Campaign #${job.id.substring(0,6)} status changed to ${job.status.toUpperCase()}`, job.status === 'failed' ? 'warn' : 'info');
+                                    const currRows = job.progress?.rowsCollected || 0;
+                                    const prevRows = prevJob.progress?.rowsCollected || 0;
+                                    if (currRows > prevRows) addLog(`[DB Write] Campaign #${job.id.substring(0,6)} committed +${currRows - prevRows} new leads.`, 'success');
+                                }
+                            });
+                        }
+                        if (data.telemetry && previousState.telemetry) {
+                            for (const [domain, errors] of Object.entries(data.telemetry.errors || {})) {
+                                const prevErrors = previousState.telemetry.errors?.[domain] || {};
+                                for (const [type, count] of Object.entries(errors)) {
+                                    const prevCount = prevErrors[type] || 0;
+                                    if (count > prevCount) addLog(`[TELEMETRY] Anomaly on ${domain}: ${type} (+${count - prevCount})`, 'err');
+                                }
+                            }
+                        }
+                    } else { addLog("Connected to Core Automation API.", "success"); addLog("Awaiting telemetry streams..."); }
+                    previousState = data;
+                }
+            } catch (err) {
+                const conn = document.getElementById('conn-status');
+                conn.classList.add('offline');
+                document.getElementById('conn-text').innerText = 'Offline';
+            }
+            setTimeout(poll, 2000);
+        }
+        poll();
+    </script>
+</body>
+</html>

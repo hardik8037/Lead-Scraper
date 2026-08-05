@@ -7,9 +7,13 @@ export type SearchRequest = {
 export type CampaignRequest = {
   categories: string[];
   cities: string[];
+  country?: string;
+  sources?: string[];
   enableEmailEnrichment: boolean;
   enablePhoneEnrichment: boolean;
   webhookUrl?: string | null;
+  maxPerSearch?: number;
+  whatsappOnly?: boolean;
 };
 
 export type SearchStage =
@@ -33,6 +37,7 @@ export type SearchRunProgress = {
   currentQuery?: string;
   enrichedCount?: number;
   remainingSearches?: number;
+  latestRows?: LeadRecord[];
 };
 
 export type JobErrorEntry = {
@@ -50,11 +55,17 @@ export type LeadRecord = {
   websitePhone: string;
   website: string;
   email: string;
+  emailStatus?: string;
+  contactName?: string;
+  contactTitle?: string;
+  hasWhatsapp?: string;
+  whatsappUrl?: string;
   rating: string;
   reviews: string;
   mapsUrl: string;
+  sourceUrl?: string;
   city: string;
-  source: "scraper";
+  source: string;
   scrapedAt: string;
 };
 

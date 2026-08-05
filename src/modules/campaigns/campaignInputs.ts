@@ -9,18 +9,23 @@ function uniq(values: string[]): string[] {
 export function toCampaignRequest(body: Record<string, unknown>): CampaignRequest | null {
   const categories = uniq([...sanitizeList(body.categories), ...sanitizeList(body.category)]);
   const cities = uniq([...sanitizeList(body.cities), ...sanitizeList(body.city)]);
+  const country = sanitize(body.country, 100) || undefined;
+  const sources = uniq([...sanitizeList(body.sources), ...sanitizeList(body.source)]);
+  if (sources.length === 0) sources.push("google_maps");
   const legacyEnable = body.enableEnrichment === true || body.enableEnrichment === "true";
   const enableEmailEnrichment = body.enableEmailEnrichment === true || body.enableEmailEnrichment === "true" || legacyEnable;
   const enablePhoneEnrichment = body.enablePhoneEnrichment === true || body.enablePhoneEnrichment === "true" || legacyEnable;
   const webhookUrl = sanitize(body.webhookUrl, 500) || null;
+  const maxPerSearch = Math.max(10, Math.min(1000, Number(body.maxPerSearch || body.maxPerCity || body.maxResults || CFG.MAX_PER_RUN)));
+  const whatsappOnly = body.whatsappOnly === true || body.whatsappOnly === "true";
 
   if (!categories.length || !cities.length) return null;
-  return { categories, cities, enableEmailEnrichment, enablePhoneEnrichment, webhookUrl };
+  return { categories, cities, country, sources, enableEmailEnrichment, enablePhoneEnrichment, webhookUrl, maxPerSearch, whatsappOnly };
 }
 
 export function toSearchRequests(request: CampaignRequest): SearchRequest[] {
   return request.categories.flatMap(category =>
-    request.cities.map(city => ({ category, city, maxResults: CFG.MAX_PER_RUN })),
+    request.cities.map(city => ({ category, city, maxResults: request.maxPerSearch || CFG.MAX_PER_RUN })),
   );
 }
 

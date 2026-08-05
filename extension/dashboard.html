@@ -137,6 +137,11 @@
               <small id="user-email">-</small>
             </div>
           </div>
+          <div style="display: flex; gap: 0.25rem;">
+            <button id="clear-errors-btn" class="btn btn-secondary" style="border-color:#f59e0b;color:#f59e0b;" title="Clear all error logs" type="button">🗑️ Errors</button>
+            <button id="clear-jobs-btn" class="btn btn-secondary" style="border-color:#ef4444;color:#ef4444;" title="Clear all jobs and leads" type="button">🗑️ Jobs</button>
+            <button id="clear-data-btn" class="btn btn-secondary" style="border-color:#b91c1c;color:#b91c1c;" title="Clear all jobs, leads, errors, & cache" type="button">💥 Clear All</button>
+          </div>
           <button id="logout-btn" class="btn btn-secondary" type="button">Logout</button>
         </div>
       </header>
@@ -225,12 +230,39 @@
                 <div class="grid-2">
                   <label class="field">
                     <span>Country</span>
-                    <select id="country-select"><option value="">Select country</option></select>
+                    <div id="country-picker" class="custom-select-wrap">
+                      <div id="country-trigger" class="custom-select-trigger" tabindex="0">
+                        <span id="country-selected-text">Select country</span>
+                        <span class="chevron">▾</span>
+                      </div>
+                      <div id="country-dropdown" class="custom-select-dropdown hidden">
+                        <input id="country-search" type="text" class="custom-select-search" placeholder="Search country..." autocomplete="off">
+                        <div id="country-options-list" class="custom-select-options"></div>
+                      </div>
+                    </div>
+                    <select id="country-select" style="display:none;"><option value="">Select country</option></select>
                   </label>
-                  <label class="field">
-                    <span>State / Region</span>
-                    <select id="state-select" disabled><option value="">Select state</option></select>
-                  </label>
+                  <div class="field">
+                    <div class="section-title-row compact" style="margin-bottom:4px;">
+                      <span>State / Region</span>
+                      <small id="state-summary" style="color:var(--text-soft);font-weight:700;">0 selected</small>
+                    </div>
+                    <div id="state-picker" class="custom-select-wrap">
+                      <div id="state-trigger" class="custom-select-trigger" tabindex="0">
+                        <span id="state-selected-text">Select states</span>
+                        <span class="chevron">▾</span>
+                      </div>
+                      <div id="state-dropdown" class="custom-select-dropdown hidden">
+                        <input id="state-search" type="text" class="custom-select-search" placeholder="Search states..." autocomplete="off">
+                        <div class="inline-actions compact-top" style="padding:2px 4px;margin-bottom:2px;">
+                          <button id="select-all-states-btn" class="btn btn-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11px;">Select All</button>
+                          <button id="clear-states-btn" class="btn btn-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11px;">Clear</button>
+                        </div>
+                        <div id="state-options-list" class="custom-select-options"></div>
+                      </div>
+                    </div>
+                    <select id="state-select" multiple style="display:none;"></select>
+                  </div>
                 </div>
 
                 <div class="city-card">
@@ -240,7 +272,7 @@
                   </div>
                   <input id="city-search" type="text" placeholder="Search cities">
                   <div class="inline-actions compact-top">
-                    <button id="pick-top-btn" class="btn btn-ghost" type="button">Top 25</button>
+                    <button id="pick-top-btn" class="btn btn-ghost" type="button">Top 30</button>
                     <button id="pick-all-btn" class="btn btn-ghost" type="button">Select All</button>
                     <button id="clear-cities-btn" class="btn btn-ghost" type="button">Clear</button>
                   </div>
@@ -251,9 +283,56 @@
               <article class="card stretch-card">
                 <div class="section-title-row"><h4>Options &amp; Launch</h4></div>
 
-                <label class="toggle-card" style="display: none !important;">
-                  <input id="toggle-email" type="checkbox">
+                <div class="field">
+                  <div class="section-title-row compact" style="margin-bottom:4px;">
+                    <span>Data Source Engines</span>
+                    <small id="source-summary" style="color:var(--text-soft);font-weight:700;">1 selected</small>
+                  </div>
+                  <div id="source-picker" class="custom-select-wrap">
+                    <div id="source-trigger" class="custom-select-trigger" tabindex="0">
+                      <span id="source-selected-text">🌐 Google Maps Places</span>
+                      <span class="chevron">▾</span>
+                    </div>
+                    <div id="source-dropdown" class="custom-select-dropdown hidden">
+                      <div class="inline-actions compact-top" style="padding:4px;margin-bottom:2px;border-bottom:1px solid rgba(255,255,255,0.05);">
+                        <button id="select-all-sources-btn" class="btn btn-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11px;">Select All</button>
+                        <button id="clear-sources-btn" class="btn btn-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11px;">Clear</button>
+                      </div>
+                      <div id="source-options-list" class="custom-select-options">
+                        <label class="custom-select-option" style="display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background 0.2s;"><input type="checkbox" value="google_maps" checked> 🌐 Google Maps Places</label>
+                        <label class="custom-select-option" style="display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background 0.2s;"><input type="checkbox" value="yellowpages"> 🟡 YellowPages / Yell Directory</label>
+                        <label class="custom-select-option" style="display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background 0.2s;"><input type="checkbox" value="yelp"> 🔴 Yelp / TripAdvisor Profiles</label>
+                        <label class="custom-select-option" style="display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background 0.2s;"><input type="checkbox" value="clutch"> 🔵 LinkedIn / Clutch B2B Networks</label>
+                        <label class="custom-select-option" style="display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background 0.2s;"><input type="checkbox" value="justdial"> 🟠 Justdial / Sulekha (India Directory)</label>
+                        <label class="custom-select-option" style="display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background 0.2s;"><input type="checkbox" value="custom"> 🟢 Custom Directory / Web URL</label>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <label class="field">
+                  <span>Max Leads Per City</span>
+                  <input id="max-per-city-input" type="number" min="10" max="1000" value="500" placeholder="500 (Default limit per city search)">
+                </label>
+
+                <label class="toggle-card">
+                  <input id="toggle-email" type="checkbox" checked>
                   <div><strong>Email enrichment</strong><small>Try to find business email addresses from linked websites.</small></div>
+                </label>
+
+                <label class="toggle-card">
+                  <input id="toggle-email-verify" type="checkbox" checked>
+                  <div><strong>AI Email Verification (DNS/MX)</strong><small>Verify MX records for 99%+ deliverability on cold outreach.</small></div>
+                </label>
+
+                <label class="toggle-card">
+                  <input id="toggle-whatsapp" type="checkbox" checked>
+                  <div><strong>WhatsApp Availability &amp; 1-Click Chat</strong><small>Generate direct wa.me chat links for extracted numbers.</small></div>
+                </label>
+
+                <label class="toggle-card">
+                  <input id="toggle-whatsapp-only" type="checkbox">
+                  <div><strong>WhatsApp Numbers Only Filter</strong><small>Strictly filter out landlines so 100% of exported leads have WhatsApp.</small></div>
                 </label>
 
                 <label class="toggle-card" style="display: none !important;">
@@ -407,6 +486,19 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
+
+  <!-- Campaign Specs & Keywords Details Modal -->
+  <div id="job-details-modal" class="modal-overlay hidden">
+    <div class="modal-card glass-modal">
+      <div class="modal-header">
+        <div class="modal-title" id="modal-job-title">Campaign Specifications</div>
+        <button class="modal-close" id="modal-close-btn">&times;</button>
+      </div>
+      <div class="modal-body" id="modal-job-body">
+        <!-- Dynamically populated -->
+      </div>
+    </div>
+  </div>
 
   <script src="locations.js"></script>
   <script type="module" src="popup/main.js"></script>

@@ -1,10 +1,15 @@
-import { NextFunction, Request, Response } from "express";
+import { Request, Response, NextFunction } from "express";
 
 export function makeLimiter(maxReq: number, windowMs: number) {
   const map = new Map<string, number[]>();
 
   return (req: Request, res: Response, next: NextFunction): void => {
     const ip = req.ip ?? "local";
+    if (ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1" || ip === "local" || req.path === "/api/health") {
+      next();
+      return;
+    }
+
     const now = Date.now();
     const hits = (map.get(ip) ?? []).filter(t => now - t < windowMs);
     hits.push(now);
@@ -19,5 +24,5 @@ export function makeLimiter(maxReq: number, windowMs: number) {
   };
 }
 
-export const strictLimiter = makeLimiter(10, 60_000);
-export const generalLimiter = makeLimiter(90, 60_000);
+export const strictLimiter = makeLimiter(100, 60_000);
+export const generalLimiter = makeLimiter(5000, 60_000);

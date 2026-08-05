@@ -1,8 +1,8 @@
 import { LeadRecord } from "../types";
 
 const HEADERS: Array<keyof LeadRecord> = [
-  "name", "category", "address", "phone", "mapsPhone", "websitePhone", "website", "email",
-  "rating", "reviews", "mapsUrl", "city", "source", "scrapedAt",
+  "name", "category", "address", "phone", "mapsPhone", "websitePhone", "website", "email", "emailStatus",
+  "contactName", "contactTitle", "hasWhatsapp", "whatsappUrl", "rating", "reviews", "mapsUrl", "sourceUrl", "city", "source", "scrapedAt",
 ];
 
 function esc(v: string): string {

@@ -3,7 +3,9 @@ import { CFG } from "../config";
 import { buildBaseUrl } from "../core/runtime";
 import { requireAuthOrApiKey } from "../middleware/requireAuthOrApiKey";
 import { strictLimiter } from "../middleware/rateLimit";
-import { getJob, getResumeState, listJobs, setPauseRequested, setSkipRequested, updateJob, setCancelRequested, saveResumeState } from "../storage/jobStore";
+import { getJob, getResumeState, listJobs, setPauseRequested, setSkipRequested, updateJob, setCancelRequested, saveResumeState, clearAllJobs, clearAllErrorLogs, skipEmailEnrichment } from "../storage/jobStore";
+import { clearSeen } from "../storage/dedupStore";
+import { clearAllJobStates } from "../storage/jobPersist";
 import { toCampaignRequest, requestSearchCount } from "../modules/campaigns/campaignInputs";
 import { createJob, runJob } from "../modules/jobs/job.service";
 import { toListItem } from "../modules/jobs/job.presenter";
@@ -11,6 +13,37 @@ import { toListItem } from "../modules/jobs/job.presenter";
 export function registerJobRoutes(app: Express): void {
   app.get("/api/jobs", requireAuthOrApiKey, (req, res) => {
     res.json({ jobs: listJobs(req.auth?.userId).map(toListItem) });
+  });
+
+  app.post("/api/jobs/clear", requireAuthOrApiKey, async (req, res) => {
+    const { type } = req.body || {};
+    
+    if (type === "errors") {
+      clearAllErrorLogs(req.auth?.userId);
+    } else if (type === "jobs") {
+      clearAllJobs(req.auth?.userId);
+    } else {
+      // type === "all" or not specified
+      clearAllJobs(req.auth?.userId);
+      await clearSeen();
+      await clearAllJobStates();
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/jobs/clear", requireAuthOrApiKey, async (req, res) => {
+    const { type } = req.body || {};
+    
+    if (type === "errors") {
+      clearAllErrorLogs(req.auth?.userId);
+    } else if (type === "jobs") {
+      clearAllJobs(req.auth?.userId);
+    } else {
+      clearAllJobs(req.auth?.userId);
+      await clearSeen();
+      await clearAllJobStates();
+    }
+    res.json({ ok: true });
   });
 
   app.get("/api/jobs/:id", requireAuthOrApiKey, (req, res) => {
@@ -130,5 +163,19 @@ export function registerJobRoutes(app: Express): void {
     const baseUrl = buildBaseUrl(req.protocol, req.get("host"));
     res.json({ ok: true });
     void runJob(job.id, baseUrl, state);
+  });
+
+  app.post("/api/jobs/:id/skip-enrichment", requireAuthOrApiKey, (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) {
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+    const success = skipEmailEnrichment(job.id);
+    if (!success) {
+      res.status(400).json({ error: "Failed to skip enrichment." });
+      return;
+    }
+    res.json({ ok: true });
   });
 }

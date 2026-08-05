@@ -21,7 +21,32 @@ export class RunDedupSet {
   add(row:LeadRecord){ const p=normPhone(row.phone); const nc=normNameCity(row.name,row.city); if(p.length>=7)this.phones.add(p); if(nc.length>1)this.nameCities.add(nc); }
 }
 
-export async function filterNewRows(rows:LeadRecord[]){ await load(); const run=new RunDedupSet(); const out:LeadRecord[]=[]; for(const r of rows.filter(r=>!seenUrls.has(r.mapsUrl))){ if(!run.isDuplicate(r)){ run.add(r); out.push(r); } } return { newRows:out, skippedCount:rows.length-out.length }; }
-export async function markRowsSeen(rows:LeadRecord[]){ await load(); for(const r of rows) seenUrls.add(r.mapsUrl); await save(); }
-export async function getSeenCount(){ await load(); return seenUrls.size; }
-export async function clearSeen(){ seenUrls=new Set(); loaded=true; await save(); }
+function getLeadKey(r: LeadRecord): string {
+  return r.mapsUrl || r.sourceUrl || r.website || `${r.name.toLowerCase().trim()}|${r.city.toLowerCase().trim()}`;
+}
+
+export async function filterNewRows(rows: LeadRecord[]) {
+  await load();
+  const run = new RunDedupSet();
+  const out: LeadRecord[] = [];
+  for (const r of rows) {
+    const key = getLeadKey(r);
+    if (!seenUrls.has(key) && !run.isDuplicate(r)) {
+      run.add(r);
+      out.push(r);
+    }
+  }
+  return { newRows: out, skippedCount: rows.length - out.length };
+}
+
+export async function markRowsSeen(rows: LeadRecord[]) {
+  await load();
+  for (const r of rows) {
+    const key = getLeadKey(r);
+    if (key) seenUrls.add(key);
+  }
+  await save();
+}
+
+export async function getSeenCount() { await load(); return seenUrls.size; }
+export async function clearSeen() { seenUrls = new Set(); loaded = true; await save(); }

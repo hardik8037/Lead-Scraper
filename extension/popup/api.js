@@ -1,6 +1,42 @@
 import { getLocal, setLocal, removeLocal } from "../shared/storage.js";
 
-const API = "http://127.0.0.1:3030";
+let activeApiUrl = (typeof localStorage !== "undefined" && localStorage.getItem("activeApiUrl")) || "http://127.0.0.1:3030";
+let probingPromise = null;
+
+async function getApiUrl() {
+  if (probingPromise) return probingPromise;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 300);
+    const res = await fetch(`${activeApiUrl}/api/health`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (res.ok) return activeApiUrl;
+  } catch {}
+
+  probingPromise = (async () => {
+    const ports = [3030, 3031, 3032];
+    const probePromises = ports.map(port => new Promise(resolve => {
+      const url = `http://127.0.0.1:${port}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => { controller.abort(); resolve(null); }, 600);
+      fetch(`${url}/api/health`, { signal: controller.signal })
+        .then(res => { clearTimeout(timer); resolve(res.ok ? url : null); })
+        .catch(() => { clearTimeout(timer); resolve(null); });
+    }));
+
+    const results = await Promise.all(probePromises);
+    const found = results.find(Boolean);
+    if (found) {
+      activeApiUrl = found;
+      try { localStorage.setItem("activeApiUrl", found); } catch {}
+    }
+    probingPromise = null;
+    return activeApiUrl || "http://127.0.0.1:3030";
+  })();
+
+  return probingPromise;
+}
 
 function dig(object, keys) {
   for (const key of keys) {
@@ -50,7 +86,8 @@ async function refreshAccessToken(refreshToken) {
 
   refreshPromise = (async () => {
     try {
-      const response = await fetch(`${API}/api/auth/refresh`, {
+      const baseUrl = await getApiUrl();
+      const response = await fetch(`${baseUrl}/api/auth/refresh`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refreshToken }),
@@ -87,7 +124,8 @@ async function request(path, options = {}, retry = true, requireAuth = true) {
     headers.set("Authorization", `Bearer ${auth.accessToken}`);
   }
 
-  const response = await fetch(`${API}${path}`, { ...options, headers });
+  const baseUrl = await getApiUrl();
+  const response = await fetch(`${baseUrl}${path}`, { ...options, headers });
 
   if (response.status === 401 && retry && auth?.refreshToken && requireAuth) {
     const refreshed = await refreshAccessToken(auth.refreshToken);
@@ -176,4 +214,8 @@ export const api = {
   testWebhook: url => request("/api/webhook/test", { method: "POST", body: JSON.stringify({ url }) }),
   getDedupStats: () => request("/api/dedup/stats"),
   clearDedup: () => request("/api/dedup", { method: "DELETE" }),
+  clearData: (type) => request("/api/jobs/clear", { method: "POST", body: JSON.stringify({ type }) }),
+  getCountries: () => request("/api/locations/countries", {}, false, false),
+  getStates: (countryCode) => request(`/api/locations/states?countryCode=${encodeURIComponent(countryCode)}`, {}, false, false),
+  getCities: (countryCode, stateCode) => request(`/api/locations/cities?countryCode=${encodeURIComponent(countryCode)}&stateCode=${encodeURIComponent(stateCode || "")}`, {}, false, false),
 };

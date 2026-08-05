@@ -1,23 +1,25 @@
 import { chromium, BrowserContext, Page, Route } from "playwright";
+import { browserPool, IBrowserWorker, metricsCollector, ErrorCategory } from "../browser";
 import { LeadRecord, SearchRequest, SearchRunProgress } from "../types";
 import { CFG } from "../config";
 import { solveCaptcha } from "./captcha";
 import { pickProxy } from "./proxyPool";
+import { formatPhoneNumber } from "../utils/phone";
 
-const RESULT_LINK_SELECTOR  = 'a[href*="/maps/place/"], a[href*="/place/"], a.hfpxzc';
+const RESULT_LINK_SELECTOR  = 'a[href*="/maps/place/"], a[href*="/place/"], a.hfpxzc, a[aria-label][href*="place"]';
 const PLACE_TITLE_SELECTOR  = "h1.DUwDvf, h1.fontHeadlineLarge, h1";
 const RESULT_READY_SELECTOR = 'div[role="feed"], a.hfpxzc, a[href*="/maps/place/"]';
 
 function r(min: number, max: number): number { return Math.floor(min + Math.random() * (max - min)); }
 const T = {
-  searchSettle:  () => r(800, 2000),
-  detailSettle:  () => r(600, 1600),
-  scrollWait:    () => r(80, 250),
-  urlListWait:   () => r(300, 900),
-  batchCooldown: () => r(3000, 8000),
-  placeJitter:   () => r(150, 500),
-  thinkingPause: () => r(1500, 4000),
-  retryBackoff:  (n: number) => r(1200 * (n + 1), 3500 * (n + 1)),
+  searchSettle:  () => r(400, 1000),
+  detailSettle:  () => r(200, 600),
+  scrollWait:    () => r(40, 120),
+  urlListWait:   () => r(150, 400),
+  batchCooldown: () => r(400, 1200),
+  placeJitter:   () => r(50, 200),
+  thinkingPause: () => r(500, 1500),
+  retryBackoff:  (n: number) => r(500 * (n + 1), 1500 * (n + 1)),
 };
 function sleep(ms: number): Promise<void> { return new Promise(resolve => setTimeout(resolve, ms)); }
 
@@ -125,11 +127,11 @@ async function hasNoResults(page: Page): Promise<boolean> {
   return b.includes("no results found") || b.includes("couldn't find any results");
 }
 
-async function handleBlockIfNeeded(page: Page): Promise<boolean> {
+async function handleBlockIfNeeded(page: Page, options?: SearchOptions): Promise<boolean> {
   if (!(await isBlocked(page))) return false;
   if (CFG.CAPTCHA_KEY) {
     console.log("[scraper] CAPTCHA detected — attempting auto-solve…");
-    const solved = await solveCaptcha(page);
+    const solved = await solveCaptcha(page, options?.isPaused);
     if (solved && !(await isBlocked(page))) return false;
   }
   return true;
@@ -174,16 +176,24 @@ async function humanMove(page: Page): Promise<void> {
 }
 
 async function humanScroll(page: Page): Promise<void> {
-  const steps = 2 + Math.floor(Math.random() * 4);
-  const total = r(1400, 2800);
-  const step  = Math.round(total / steps);
-  for (let i = 0; i < steps; i++) {
-    await page.locator('div[role="feed"]').first()
-      .evaluate((el, s) => (el as HTMLElement).scrollBy(0, s), step).catch(() => {});
-    await sleep(T.scrollWait());
-  }
-  await page.mouse.wheel(0, r(300, 800)).catch(() => {});
-  await humanMove(page);
+  await page.evaluate(async () => {
+    const feed = document.querySelector('div[role="feed"]');
+    if (feed) {
+      const step = 600;
+      for (let i = 0; i < 4; i++) {
+        feed.scrollTop += step;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      feed.scrollTop = feed.scrollHeight;
+      feed.dispatchEvent(new WheelEvent('wheel', { deltaY: 800, bubbles: true }));
+    } else {
+      window.scrollBy(0, 1200);
+    }
+  }).catch(() => {});
+  try {
+    await page.keyboard.press("PageDown").catch(() => {});
+  } catch(e) {}
+  await sleep(T.scrollWait());
 }
 
 async function acceptConsent(page: Page): Promise<void> {
@@ -211,7 +221,7 @@ async function collectPlaceUrls(page: Page, maxResults: number, options: SearchO
     if (await isBlocked(page)) {
       if (CFG.CAPTCHA_KEY) {
         console.log("[scraper] CAPTCHA detected during scroll — attempting auto-solve…");
-        const solved = await solveCaptcha(page);
+        const solved = await solveCaptcha(page, options.isPaused);
         if (!solved || (await isBlocked(page))) throw new Error("CAPTCHA_OR_BLOCK");
       } else {
         throw new Error("CAPTCHA_OR_BLOCK");
@@ -229,7 +239,18 @@ async function collectPlaceUrls(page: Page, maxResults: number, options: SearchO
       if (options.isCancelled?.()) throw new Error("CANCELLED");
       if (options.isPaused?.()) throw new Error("PAUSED");
       if (options.isSkipped?.()) throw new Error("SKIPPED");
-      await humanScroll(page);
+      if (stagnant > 0 && stagnant % 3 === 0) {
+        await page.evaluate(() => {
+          const feed = document.querySelector('div[role="feed"]');
+          if (feed) {
+            feed.scrollTop = Math.max(0, feed.scrollHeight - 1500);
+            setTimeout(() => { feed.scrollTop = feed.scrollHeight; }, 300);
+          }
+        }).catch(() => {});
+        await sleep(r(1000, 2000));
+      } else {
+        await humanScroll(page);
+      }
       await sleep(T.urlListWait());
     }
   }
@@ -237,9 +258,16 @@ async function collectPlaceUrls(page: Page, maxResults: number, options: SearchO
   return [...seen].slice(0, maxResults).map(normUrl);
 }
 
-async function extractDetails(page: Page, url: string, city: string): Promise<LeadRecord> {
-  await page.goto(url, { waitUntil: "domcontentloaded" });
-  if (await handleBlockIfNeeded(page)) throw new Error("CAPTCHA_OR_BLOCK");
+async function extractDetails(page: Page, url: string, city: string, options: SearchOptions): Promise<LeadRecord> {
+  if (options.isPaused?.()) throw new Error("PAUSED");
+  if (options.isCancelled?.()) throw new Error("CANCELLED");
+
+  await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => {});
+  
+  if (options.isPaused?.()) throw new Error("PAUSED");
+  if (options.isCancelled?.()) throw new Error("CANCELLED");
+
+  if (await handleBlockIfNeeded(page, options)) throw new Error("CAPTCHA_OR_BLOCK");
 
   await page.waitForSelector(PLACE_TITLE_SELECTOR, { timeout: 12000 }).catch(() => {});
   await sleep(T.detailSettle());
@@ -263,40 +291,68 @@ async function extractDetails(page: Page, url: string, city: string): Promise<Le
     nw((await page.$eval('[aria-label*="reviews"]', el => el.getAttribute("aria-label") ?? "").catch(() => "")) ?? "") ||
     nw((await page.$eval('button[jsaction*="pane.reviewChart.moreReviews"]', el => el.textContent ?? "").catch(() => "")) ?? "");
 
+  const htmlContent = await page.content().catch(() => "");
+  const mapsEmail = (htmlContent.match(/[\w.+\-]+@[\w\-]+\.[\w.]{2,}/g) || []).find(e => !["noreply", "wixpress", "sentry", "google", "example", "schema.org"].some(bad => e.toLowerCase().includes(bad))) || "";
+
+  const rawPhone = nw(await dataItem(page, "phone"));
+  const cleanPhone = formatPhoneNumber(rawPhone);
+
   return {
     name: nw(name),
     category: nw(category),
     address: nw(await dataItem(page, "address")),
-    phone: nw(await dataItem(page, "phone")),
-    mapsPhone: nw(await dataItem(page, "phone")),
+    phone: cleanPhone,
+    mapsPhone: cleanPhone,
     websitePhone: "",
     website: await websiteHref(page),
-    email: "",
+    email: mapsEmail,
     rating: nw(parseRating(ratingLabel)),
     reviews: nw(parseReviews(reviewsLabel)),
     mapsUrl: url,
+    sourceUrl: url,
     city,
-    source: "scraper",
+    source: "Google Maps",
     scrapedAt: new Date().toISOString(),
   };
 }
 
-async function extractWithRetry(browser: any, url: string, city: string, proxySeed?: string): Promise<LeadRecord | null> {
+async function extractWithRetry(browser: any, url: string, city: string, options: SearchOptions, proxySeed?: string): Promise<LeadRecord | null> {
+  const domain = new URL(url).hostname;
+  const startMs = Date.now();
+  let success = false;
+
   for (let attempt = 0; attempt <= 2; attempt++) {
+    if (options.isPaused?.()) throw new Error("PAUSED");
+    if (options.isCancelled?.()) throw new Error("CANCELLED");
+
     const context = await createSingleContext(browser, proxySeed);
     const page = await context.newPage();
     try {
-      const row = await extractDetails(page, url, city);
-      if (row?.name) return row;
+      const row = await extractDetails(page, url, city, options);
+      if (row?.name) {
+        success = true;
+        metricsCollector.recordRequest(domain, success, Date.now() - startMs);
+        return row;
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg === "CAPTCHA_OR_BLOCK") throw err;
+      if (msg === "CANCELLED") throw err;
+      if (msg === "PAUSED") throw err;
+      if (msg === "SKIPPED") throw err;
+      if (msg === "CAPTCHA_OR_BLOCK") {
+        metricsCollector.recordError(domain, ErrorCategory.CAPTCHA);
+        throw err;
+      }
+      
+      metricsCollector.recordError(domain, ErrorCategory.NETWORK);
       if (attempt < 2) await sleep(T.retryBackoff(attempt));
     } finally {
       await page.close().catch(() => {});
       await context.close().catch(() => {});
     }
   }
+  
+  metricsCollector.recordRequest(domain, success, Date.now() - startMs);
   return null;
 }
 
@@ -331,6 +387,7 @@ export type SearchOptions = {
   isCancelled?: () => boolean;
   onError?: (msg: string, url?: string) => void;
   proxySeed?: string;
+  skipUrls?: Set<string>;
 };
 
 function launchOptions(proxySeed?: string) {
@@ -347,10 +404,8 @@ function launchOptions(proxySeed?: string) {
 }
 
 export async function searchGoogleMaps(request: SearchRequest, options: SearchOptions = {}): Promise<LeadRecord[]> {
-  const browser = await chromium.launch({
-    headless: CFG.HEADLESS,
-    args: BROWSER_ARGS,
-  });
+  const worker = await browserPool.acquire("google.com");
+  const browser = worker.browser;
 
   const searchContext = await createSingleContext(browser, options.proxySeed);
   const page = await searchContext.newPage();
@@ -371,7 +426,7 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
     if (options.isPaused?.()) throw new Error("PAUSED");
     if (options.isSkipped?.()) throw new Error("SKIPPED");
 
-    if (await handleBlockIfNeeded(page)) {
+    if (await handleBlockIfNeeded(page, options)) {
       throw new Error(`Blocked searching for "${query}". Rotate proxy, increase cooldown, or reduce concurrency.`);
     }
 
@@ -381,16 +436,22 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
     await sleep(T.searchSettle());
     if (options.isCancelled?.()) throw new Error("CANCELLED");
     if (options.isPaused?.()) throw new Error("PAUSED");
-    if (options.isSkipped?.()) throw new Error("SKIPPED");
-    const placeUrls = [...new Set((await collectPlaceUrls(page, request.maxResults, options)).map(normUrl))];
+    const collectedRawUrls = await collectPlaceUrls(page, request.maxResults, options);
+    let placeUrls = [...new Set(collectedRawUrls.map(normUrl))];
+    
+    if (options.skipUrls && options.skipUrls.size > 0) {
+      placeUrls = placeUrls.filter(url => !options.skipUrls!.has(url));
+      console.log(`[scraper] Resuming search: skipped ${collectedRawUrls.length - placeUrls.length} already collected places.`);
+    }
 
     options.onProgress?.({ stage: "extracting-details", message: `Found ${placeUrls.length} places. Extracting…`, totalPlaces: placeUrls.length, processedPlaces: 0, rowsCollected: 0 });
 
     let processed = 0;
     let collected = 0;
     let captchaHit = false;
+    const liveRows: LeadRecord[] = [];
 
-    const rows = await mapConcurrent(placeUrls, clamp(CFG.DETAIL_CONCURRENCY, 1, 4), async (placeUrl, index) => {
+    const rows = await mapConcurrent(placeUrls, clamp(CFG.DETAIL_CONCURRENCY, 1, 8), async (placeUrl, index) => {
       if (captchaHit) return null;
       if (options.isCancelled?.()) throw new Error("CANCELLED");
       if (options.isPaused?.()) throw new Error("PAUSED");
@@ -399,7 +460,7 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
       let row: LeadRecord | null = null;
       const workerSeed = `${options.proxySeed || "seed"}-${index}`;
       try {
-        row = await extractWithRetry(browser, placeUrl, request.city, workerSeed);
+        row = await extractWithRetry(browser, placeUrl, request.city, options, workerSeed);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "";
         if (msg === "CANCELLED") throw err;
@@ -410,8 +471,11 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
       }
 
       processed++;
-      if (row?.name) collected++;
-      options.onProgress?.({ stage: "extracting-details", message: `Processed ${processed}/${placeUrls.length}.`, totalPlaces: placeUrls.length, processedPlaces: processed, rowsCollected: collected });
+      if (row?.name) {
+        collected++;
+        liveRows.push(row);
+      }
+      options.onProgress?.({ stage: "extracting-details", message: `Processed ${processed}/${placeUrls.length}.`, totalPlaces: placeUrls.length, processedPlaces: processed, rowsCollected: collected, latestRows: [...liveRows] });
 
       if (processed % CFG.BATCH_SIZE === 0 && processed < placeUrls.length) {
         if (options.isCancelled?.()) throw new Error("CANCELLED");
@@ -431,7 +495,7 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
     return valid;
   } finally {
     await searchContext.close().catch(() => {});
-    await browser.close().catch(() => {});
+    worker.release();
   }
 }
 
@@ -481,8 +545,8 @@ export async function createSingleContext(browser: any, proxySeed?: string): Pro
   return context;
 }
 
-export async function createBrowserContext(proxySeed?: string): Promise<{ browser: Awaited<ReturnType<typeof chromium.launch>>; context: BrowserContext; }> {
-  const browser = await chromium.launch(launchOptions(proxySeed));
-  const context = await createSingleContext(browser, proxySeed);
-  return { browser, context };
+export async function createBrowserContext(proxySeed?: string): Promise<{ worker: IBrowserWorker; context: BrowserContext; }> {
+  const worker = await browserPool.acquire("google.com");
+  const context = await createSingleContext(worker.browser, proxySeed);
+  return { worker, context };
 }

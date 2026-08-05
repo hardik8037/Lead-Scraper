@@ -15,3 +15,5 @@ export async function loadAllPausedJobs(): Promise<PausedJobState[]> {
   for(const f of files.filter(f=>f.endsWith(".json"))){ try{ const s=JSON.parse(await readFile(path.join(DIR,f),"utf8")) as PausedJobState; if(s.jobId&&s.remainingSearches) out.push(s); }catch{} }
   return out;
 }
+export async function clearAllJobStates(){ await rm(DIR,{recursive:true, force:true}).catch(()=>{}); await ensureDir(); }
+

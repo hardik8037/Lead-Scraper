@@ -37,7 +37,7 @@ async function getSiteKey(page: Page): Promise<string> {
  * Returns true if solved and the page navigated past the CAPTCHA,
  * false if skipped (no key configured / unsolvable).
  */
-export async function solveCaptcha(page: Page): Promise<boolean> {
+export async function solveCaptcha(page: Page, isPaused?: () => boolean): Promise<boolean> {
   if (!CFG.CAPTCHA_KEY) return false;
 
   const pageUrl  = page.url();
@@ -75,6 +75,7 @@ export async function solveCaptcha(page: Page): Promise<boolean> {
   // ── Step 2: poll for solution ──────────────────────────────────────────────
   let token = "";
   for (let i = 0; i < MAX_POLLS; i++) {
+    if (isPaused?.()) throw new Error("PAUSED");
     await sleep(POLL_INTERVAL);
     try {
       const params = new URLSearchParams({

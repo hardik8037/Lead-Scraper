@@ -14,6 +14,11 @@ export function requireAuthOrApiKey(req: Request, res: Response, next: NextFunct
 
   const header = req.headers.authorization;
   if (!header) {
+    // Allow local dashboard to control jobs if no auth is provided
+    if (req.ip === "127.0.0.1" || req.ip === "::1" || req.ip === "::ffff:127.0.0.1") {
+      next();
+      return;
+    }
     res.status(401).json({ error: "Authentication required." });
     return;
   }

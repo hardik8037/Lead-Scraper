@@ -89,14 +89,25 @@ function formatCell(column, value) {
     return `<span class="email-chip">${esc(value)}</span>`;
   }
 
-  if (lower === "phone") {
+  if (lower === "phone" || lower === "mapsphone" || lower === "websitephone") {
     return `<a class="phone-link" href="tel:${esc(value)}">${esc(value)}</a>`;
   }
 
-  if (lower === "website" || lower === "mapsurl") {
+  if (lower === "website" || lower === "mapsurl" || lower === "sourceurl" || lower === "whatsappurl") {
     const href = value.startsWith("http") ? value : `https://${value}`;
-    const label = lower === "mapsurl" ? "View" : esc(value.replace(/^https?:\/\//, "").split("/")[0]);
-    return `<a href="${esc(href)}" target="_blank" rel="noreferrer">${label}</a>`;
+    let label = esc(value.replace(/^https?:\/\//, "").split("/")[0]);
+    if (lower === "mapsurl" || lower === "sourceurl") label = "View Link 🌐";
+    if (lower === "whatsappurl") label = "WhatsApp Chat 💬";
+    return `<a href="${esc(href)}" target="_blank" rel="noreferrer" style="${lower === 'whatsappurl' ? 'color:#22c55e;font-weight:600;' : ''}">${label}</a>`;
+  }
+
+  if (lower === "haswhatsapp") {
+    return value === "Yes" ? '<span style="color:#22c55e;font-weight:600;">✅ Yes</span>' : '<span style="color:#94a3b8">No</span>';
+  }
+
+  if (lower === "emailstatus") {
+    if (value === "valid" || value === "verified") return `<span style="color:#22c55e;font-weight:600;">✅ ${esc(value)}</span>`;
+    return `<span style="color:#f59e0b;">⚠️ ${esc(value)}</span>`;
   }
 
   return esc(value);

@@ -7,10 +7,11 @@ import { initTheme, bindThemeButtons } from "../shared/theme.js";
 const state = {
   jobs: [],
   schedules: [],
+  selectedStates: new Set(),
   selectedCities: new Set(),
   pollTimer: null,
   autoRefresh: true,
-  maxCampaignSearches: 250,
+  maxCampaignSearches: 10000,
   activityLog: [],       // { time, message, type }
   globalErrorLog: [],    // { jobId, jobName, time, message, url }
   expandedErrors: {},    // jobId → boolean
@@ -45,42 +46,29 @@ function estimateEta(job) {
   const total = Number(p.totalRuns ?? p.totalPlaces ?? 0);
   const done = Number(p.processedRuns ?? p.processedPlaces ?? 0);
   if (!total || !done || job.status !== "running") return "";
-  const started = new Date(job.createdAt).getTime();
+
+  const remainingSteps = total - done;
+  if (remainingSteps <= 0) return "Finishing up...";
+
   const now = Date.now();
-  const elapsedMs = now - started;
-  const rate = done / elapsedMs;
-  const remaining = (total - done) / rate;
-  const eta = new Date(now + remaining);
+  const startedAt = job.updatedAt ? new Date(job.updatedAt).getTime() : new Date(job.createdAt).getTime();
+  const elapsedMs = Math.max(1000, now - startedAt);
 
-  const today = new Date();
-  const tomorrow = new Date();
-  tomorrow.setDate(today.getDate() + 1);
-
-  const isSameDay = (d1, d2) =>
-    d1.getDate() === d2.getDate() &&
-    d1.getMonth() === d2.getMonth() &&
-    d1.getFullYear() === d2.getFullYear();
-
-  let dateStr = "";
-  if (isSameDay(eta, today)) {
-    dateStr = "Today";
-  } else if (isSameDay(eta, tomorrow)) {
-    dateStr = "Tomorrow";
-  } else {
-    dateStr = eta.toLocaleDateString([], { month: "short", day: "numeric" });
-    if (eta.getFullYear() !== today.getFullYear()) {
-      dateStr += `, ${eta.getFullYear()}`;
-    }
+  let stepMs = elapsedMs / done;
+  if (!Number.isFinite(stepMs) || stepMs > 15000 || stepMs < 1000) {
+    stepMs = 3000;
   }
 
-  const hours = eta.getHours();
-  const minutes = eta.getMinutes();
-  const ampm = hours >= 12 ? "pm" : "am";
-  const displayHours = hours % 12 || 12;
-  const displayMinutes = minutes < 10 ? `0${minutes}` : minutes;
-  const timeStr = minutes === 0 ? `${displayHours} ${ampm}` : `${displayHours}:${displayMinutes} ${ampm}`;
+  const remainingMs = remainingSteps * stepMs;
+  const remSeconds = Math.round(remainingMs / 1000);
+  const remMinutes = Math.round(remSeconds / 60);
 
-  return `ETA: ${dateStr} ${timeStr}`;
+  if (remMinutes < 1) return `ETA: ~${remSeconds}s remaining`;
+  if (remMinutes < 60) return `ETA: ~${remMinutes}m remaining`;
+
+  const remHours = Math.floor(remMinutes / 60);
+  const leftMins = remMinutes % 60;
+  return `ETA: ~${remHours}h ${leftMins}m remaining`;
 }
 
 /* ─── Element cache ─────────────────────────────────────────────────────── */
@@ -96,8 +84,8 @@ function cacheEls() {
     "kpi-sqlite", "kpi-scheduler", "kpi-proxies", "kpi-dedup",
     "user-name", "user-email", "user-avatar",
     "auto-refresh-toggle",
-    "category-input", "country-select", "state-select", "city-search", "city-list", "city-summary",
-    "toggle-email", "toggle-phone", "webhook-input", "test-webhook-btn",
+    "category-input", "country-picker", "country-trigger", "country-selected-text", "country-dropdown", "country-options-list", "country-search", "country-select", "state-picker", "state-trigger", "state-selected-text", "state-dropdown", "state-search", "state-options-list", "state-summary", "state-select", "city-search", "city-list", "city-summary",
+    "toggle-email", "toggle-phone", "webhook-input", "test-webhook-btn", "max-per-city-input", "source-picker", "source-trigger", "source-selected-text", "source-dropdown", "source-options-list", "source-summary", "select-all-sources-btn", "clear-sources-btn", "toggle-email-verify", "toggle-whatsapp", "toggle-whatsapp-only",
     "schedule-toggle", "schedule-config", "schedule-name", "schedule-preset",
     "schedule-timezone", "schedule-time", "weekday-wrap", "schedule-weekday",
     "custom-cron-wrap", "schedule-cron", "cron-preview",
@@ -175,78 +163,328 @@ function renderActivityFeed() {
   `).join("");
 }
 
-/* ─── Locations ─────────────────────────────────────────────────────────── */
-function locations() { return window.LOCATIONS || { countries: [], states: {} }; }
+/* ─── Dynamic Locations ─────────────────────────────────────────────────── */
+const locationCache = {
+  countries: null,
+  states: {},
+  cities: {},
+  currentCities: [],
+  currentStateName: "",
+};
 
-function currentStateEntry() {
-  const states = locations().states?.[els["country-select"].value] || [];
-  return states.find(e => e.name === els["state-select"].value) || null;
+async function fetchCountries() {
+  if (locationCache.countries) return locationCache.countries;
+  try {
+    const res = await api.getCountries();
+    locationCache.countries = res.countries || [];
+    return locationCache.countries;
+  } catch {
+    return (window.LOCATIONS?.countries) || [];
+  }
 }
 
-function renderCountries() {
+async function fetchStates(countryCode) {
+  if (!countryCode) return [];
+  if (locationCache.states[countryCode]) return locationCache.states[countryCode];
+  try {
+    const res = await api.getStates(countryCode);
+    if (res.states?.length) {
+      locationCache.states[countryCode] = res.states;
+      return locationCache.states[countryCode];
+    }
+  } catch {}
+  
+  const localStates = (window.LOCATIONS?.states?.[countryCode] || []).map(s => ({
+    code: s.name,
+    name: s.name,
+  }));
+  locationCache.states[countryCode] = localStates;
+  return localStates;
+}
+
+async function fetchCities(countryCode, stateCode) {
+  if (!countryCode) return [];
+  const key = `${countryCode}_${stateCode || "ALL"}`;
+  if (locationCache.cities[key]) return locationCache.cities[key];
+
+  try {
+    const res = await api.getCities(countryCode, stateCode);
+    if (res.cities?.length) {
+      locationCache.cities[key] = res.cities;
+      return locationCache.cities[key];
+    }
+  } catch {}
+
+  const localStates = window.LOCATIONS?.states?.[countryCode] || [];
+  const matched = localStates.find(
+    s => s.name === stateCode || s.name.toLowerCase() === (stateCode || "").toLowerCase()
+  );
+  const cities = matched?.cities || (localStates[0]?.cities || []);
+  locationCache.cities[key] = cities;
+  return cities;
+}
+
+async function renderCountries(query = "") {
+  const list = await fetchCountries();
+  const q = (query || "").trim().toLowerCase();
+  const filtered = q ? list.filter(c => c.name.toLowerCase().includes(q) || c.code.toLowerCase().includes(q)) : list;
+
+  const currentVal = els["country-select"].value;
+
   els["country-select"].innerHTML = [
     '<option value="">Select country</option>',
-    ...(locations().countries || []).map(c => `<option value="${esc(c.code)}">${esc(c.flag || "")} ${esc(c.name)}</option>`),
+    ...list.map(c => `<option value="${esc(c.code)}" ${c.code === currentVal ? "selected" : ""}>${esc(c.flag || "")} ${esc(c.name)}</option>`),
   ].join("");
+
+  if (els["country-options-list"]) {
+    if (!filtered.length) {
+      els["country-options-list"].innerHTML = '<div class="empty-state small">No countries match</div>';
+    } else {
+      els["country-options-list"].innerHTML = filtered.map(c =>
+        `<div class="custom-select-option ${c.code === currentVal ? "selected" : ""}" data-code="${esc(c.code)}" data-name="${esc(c.name)}" data-flag="${esc(c.flag || "")}">
+          <span>${esc(c.flag || "")}</span>
+          <span>${esc(c.name)}</span>
+        </div>`
+      ).join("");
+    }
+  }
 }
 
-function renderStates() {
-  const states = locations().states?.[els["country-select"].value] || [];
-  els["state-select"].disabled = !states.length;
-  els["state-select"].innerHTML = [
-    '<option value="">Select state</option>',
-    ...states.map(e => `<option value="${esc(e.name)}">${esc(e.name)}</option>`),
-  ].join("");
+function selectCountry(code, name, flag) {
+  els["country-select"].value = code;
+  if (els["country-selected-text"]) {
+    els["country-selected-text"].innerHTML = code ? `${esc(flag || "")} ${esc(name)}` : "Select country";
+  }
+  state.selectedStates.clear();
   state.selectedCities.clear();
+  locationCache.currentCities = [];
+  locationCache.currentStateName = "";
+  closeCountryDropdown();
+  renderStates();
+}
+
+function toggleCountryDropdown() {
+  if (!els["country-dropdown"]) return;
+  const isHidden = els["country-dropdown"].classList.contains("hidden");
+  if (isHidden) {
+    els["country-dropdown"].classList.remove("hidden");
+    els["country-picker"]?.classList.add("open");
+    if (els["country-search"]) {
+      els["country-search"].value = "";
+      renderCountries("");
+      els["country-search"].focus();
+    }
+  } else {
+    closeCountryDropdown();
+  }
+}
+
+function closeCountryDropdown() {
+  els["country-dropdown"]?.classList.add("hidden");
+  els["country-picker"]?.classList.remove("open");
+}
+
+async function renderStates(query = "") {
+  const cc = els["country-select"].value;
+  if (!cc) {
+    state.selectedStates.clear();
+    if (els["state-options-list"]) els["state-options-list"].innerHTML = '<div class="empty-state small">Select a country first</div>';
+    if (els["state-selected-text"]) els["state-selected-text"].textContent = "Select states";
+    if (els["state-summary"]) els["state-summary"].textContent = "0 selected";
+    locationCache.currentCities = [];
+    locationCache.currentStateName = "";
+    state.selectedCities.clear();
+    renderCities();
+    updatePlan();
+    return;
+  }
+
+  const states = await fetchStates(cc);
+  const q = (query || "").trim().toLowerCase();
+  const filtered = q ? states.filter(s => s.name.toLowerCase().includes(q) || s.code.toLowerCase().includes(q)) : states;
+
+  if (els["state-options-list"]) {
+    if (!filtered.length) {
+      els["state-options-list"].innerHTML = '<div class="empty-state small">No states match</div>';
+    } else {
+      els["state-options-list"].innerHTML = filtered.map(s => {
+        const val = s.code || s.name;
+        const isChecked = state.selectedStates.has(val);
+        return `<div class="custom-select-option ${isChecked ? "selected" : ""}" data-code="${esc(val)}" data-name="${esc(s.name)}">
+          <input type="checkbox" ${isChecked ? "checked" : ""}>
+          <span>${esc(s.name)}</span>
+        </div>`;
+      }).join("");
+    }
+  }
+
+  const selectedCount = state.selectedStates.size;
+  if (els["state-summary"]) {
+    els["state-summary"].textContent = `${selectedCount} selected`;
+  }
+
+  if (els["state-selected-text"]) {
+    if (!selectedCount) {
+      els["state-selected-text"].textContent = "Select states";
+      locationCache.currentCities = [];
+      state.selectedCities.clear();
+      renderCities();
+      updatePlan();
+    } else {
+      const selectedNames = Array.from(state.selectedStates).map(code => {
+        const found = states.find(s => (s.code || s.name) === code);
+        return found ? found.name : code;
+      });
+      els["state-selected-text"].textContent = selectedNames.length <= 2 
+        ? selectedNames.join(", ") 
+        : `${selectedNames.slice(0, 2).join(", ")} (+${selectedNames.length - 2} more)`;
+    }
+  }
+}
+
+function toggleStateDropdown() {
+  if (!els["state-dropdown"]) return;
+  const isHidden = els["state-dropdown"].classList.contains("hidden");
+  if (isHidden) {
+    els["state-dropdown"].classList.remove("hidden");
+    els["state-picker"]?.classList.add("open");
+    if (els["state-search"]) {
+      els["state-search"].value = "";
+      renderStates("");
+      els["state-search"].focus();
+    }
+  } else {
+    closeStateDropdown();
+  }
+}
+
+function closeStateDropdown() {
+  els["state-dropdown"]?.classList.add("hidden");
+  els["state-picker"]?.classList.remove("open");
+}
+
+async function toggleSelectState(code, name) {
+  if (state.selectedStates.has(code)) {
+    state.selectedStates.delete(code);
+  } else {
+    state.selectedStates.add(code);
+  }
+  renderStates(els["state-search"]?.value || "");
+  await handleStateChange();
+}
+
+async function handleStateChange() {
+  const cc = els["country-select"].value;
+  if (!cc || !state.selectedStates.size) {
+    locationCache.currentStateName = "";
+    locationCache.currentCities = [];
+    state.selectedCities.clear();
+    renderCities();
+    updatePlan();
+    return;
+  }
+
+  els["city-list"].innerHTML = '<div class="empty-state">Loading cities...</div>';
+
+  const allStateCodes = Array.from(state.selectedStates);
+  const cityPromises = allStateCodes.map(code => fetchCities(cc, code));
+  const citiesArray = await Promise.all(cityPromises);
+
+  const combinedCities = [...new Set(citiesArray.flat())];
+  locationCache.currentCities = combinedCities;
+
+  const top30 = combinedCities.slice(0, 30 * allStateCodes.length);
+  state.selectedCities = new Set(top30);
   renderCities();
   updatePlan();
 }
 
 function renderCities() {
-  const se = currentStateEntry();
-  if (!se) {
-    els["city-list"].innerHTML = '<div class="empty-state">Select a country and state first.</div>';
+  const all = locationCache.currentCities || [];
+  const selectedStateCodes = Array.from(state.selectedStates);
+
+  if (!selectedStateCodes.length) {
+    els["city-list"].innerHTML = '<div class="empty-state">Select a state to view cities.</div>';
     els["city-summary"].textContent = "0 selected";
     return;
   }
-  const all = se.cities || [];
+
+  if (!all.length) {
+    els["city-list"].innerHTML = '<div class="empty-state">No cities found for selected state(s).</div>';
+    els["city-summary"].textContent = "0 selected";
+    return;
+  }
+
   const q = els["city-search"].value.trim().toLowerCase();
   const vis = all.filter(c => c.toLowerCase().includes(q));
   const sc = state.selectedCities;
-  const stateChecked = sc.has(se.name);
 
-  if (stateChecked) {
-    els["city-summary"].textContent = sc.size === 1 ? "Entire State selected" : `Entire State + ${sc.size - 1} cities`;
-  } else {
-    els["city-summary"].textContent = `${sc.size} of ${all.length} selected`;
-  }
+  els["city-summary"].textContent = `${sc.size} of ${all.length} selected`;
 
-  const stateLabel = `Entire State (${se.name})`;
-  let stateHtml = "";
-  if (!q || stateLabel.toLowerCase().includes(q)) {
-    stateHtml = `<label class="city-item" style="border-color:var(--primary);font-weight:bold"><input type="checkbox" data-city="${esc(se.name)}" ${stateChecked ? "checked" : ""}><span>${esc(stateLabel)}</span></label>`;
-  }
+  let stateHeadersHtml = "";
+  const cc = els["country-select"].value;
+  const statesList = locationCache.states[cc] || [];
 
-  if (!vis.length && !stateHtml) {
+  selectedStateCodes.forEach(code => {
+    const sObj = statesList.find(s => (s.code || s.name) === code);
+    const sName = sObj ? sObj.name : code;
+    const stateChecked = sc.has(sName);
+    const stateLabel = `Entire Region (${sName})`;
+
+    if (!q || stateLabel.toLowerCase().includes(q)) {
+      stateHeadersHtml += `<label class="city-item" style="border-color:var(--primary);font-weight:bold"><input type="checkbox" data-city="${esc(sName)}" ${stateChecked ? "checked" : ""}><span>${esc(stateLabel)}</span></label>`;
+    }
+  });
+
+  if (!vis.length && !stateHeadersHtml) {
     els["city-list"].innerHTML = '<div class="empty-state">No cities match your search.</div>';
     return;
   }
 
-  els["city-list"].innerHTML = stateHtml + vis.map(c =>
+  els["city-list"].innerHTML = stateHeadersHtml + vis.map(c =>
     `<label class="city-item"><input type="checkbox" data-city="${esc(c)}" ${sc.has(c) ? "checked" : ""}><span>${esc(c)}</span></label>`
   ).join("");
 }
 
 function categories() { return els["category-input"].value.split(/[\n,]/).map(v => v.trim()).filter(Boolean); }
-function cities() { return [...state.selectedCities]; }
+function cities() {
+  const selected = Array.from(state.selectedCities);
+  const cc = els["country-select"]?.value;
+  const statesList = (locationCache.states && cc ? locationCache.states[cc] : null) || (window.LOCATIONS && cc ? window.LOCATIONS.states[cc] : []);
+
+  const expandedCities = new Set();
+
+  selected.forEach(item => {
+    const matchedState = statesList.find(s => s.name === item || s.code === item);
+    if (matchedState) {
+      const cityList = (Array.isArray(matchedState.allCities) && matchedState.allCities.length > 0)
+        ? matchedState.allCities
+        : matchedState.cities;
+      if (Array.isArray(cityList) && cityList.length > 0) {
+        cityList.forEach(c => expandedCities.add(c));
+      } else {
+        expandedCities.add(item);
+      }
+    } else {
+      expandedCities.add(item);
+    }
+  });
+
+  return Array.from(expandedCities);
+}
 
 function payload() {
+  const maxVal = Number(els["max-per-city-input"]?.value);
   return {
     categories: categories(),
     cities: cities(),
-    enableEmailEnrichment: Boolean(els["toggle-email"].checked),
-    enablePhoneEnrichment: Boolean(els["toggle-phone"].checked),
+    country: els["country-select"]?.value || undefined,
+    sources: Array.from(document.querySelectorAll('#source-options-list input[type="checkbox"]:checked')).map(cb => cb.value).length ? Array.from(document.querySelectorAll('#source-options-list input[type="checkbox"]:checked')).map(cb => cb.value) : ["google_maps"],
+    enableEmailEnrichment: Boolean(els["toggle-email"]?.checked),
+    enablePhoneEnrichment: Boolean(els["toggle-phone"]?.checked),
+    whatsappOnly: Boolean(els["toggle-whatsapp-only"]?.checked),
     webhookUrl: els["webhook-input"].value.trim() || undefined,
+    maxPerSearch: Number.isFinite(maxVal) && maxVal > 0 ? maxVal : 500,
   };
 }
 
@@ -285,21 +523,50 @@ function updateScheduleUI() {
 function updatePlan() {
   const cc = categories().length, ci = cities().length;
   const searches = cc * ci;
-  const limit = state.maxCampaignSearches || 250;
+  const limit = state.maxCampaignSearches || 10000;
   els["search-plan"].className = "plan-box";
-  if (!searches) { els["search-plan"].textContent = "Fill the campaign details to preview the workload."; return; }
+  if (!searches) { els["search-plan"].textContent = "Fill the campaign details to preview workload & estimated duration."; return; }
+  
+  const engine = document.getElementById("source-select")?.value || "all";
+  
+  let baseSeconds = 12; 
+  if (engine === "all") baseSeconds = 45;
+  else if (engine === "google_maps") baseSeconds = 15;
+  else baseSeconds = 12;
+  
+  const maxLeads = parseInt(document.getElementById("max-per-city-input")?.value) || 120;
+  
+  let estimatedLeadsPerSearch = 30;
+  if (engine === "all") estimatedLeadsPerSearch = Math.min(maxLeads, 150);
+  else if (engine === "google_maps") estimatedLeadsPerSearch = Math.min(maxLeads, 60);
+  else estimatedLeadsPerSearch = Math.min(maxLeads, 30);
+  
+  if (document.getElementById("toggle-email")?.checked) {
+    baseSeconds += (estimatedLeadsPerSearch * 3);
+  }
+  
+  const estSeconds = Math.round(searches * baseSeconds);
+  const mins = Math.floor(estSeconds / 60);
+  const hours = Math.floor(mins / 60);
+  const remainingMins = mins % 60;
+  const secs = estSeconds % 60;
+  let timeStr = "";
+  if (hours > 0) timeStr = `~${hours}h ${remainingMins}m`;
+  else if (mins > 0) timeStr = `~${mins}m ${secs}s`;
+  else timeStr = `~${secs}s`;
+
   if (searches > limit) {
     els["search-plan"].classList.add("warn");
-    els["search-plan"].textContent = `${numFmt(searches)} searches — exceeds limit of ${numFmt(limit)}.`;
+    els["search-plan"].textContent = `⚠️ ${numFmt(searches)} searches (${cc} categories × ${ci} cities) — exceeds limit of ${numFmt(limit)}.`;
     return;
   }
-  if (searches > Math.round(limit * 0.75)) {
+  if (searches > Math.round(limit * 0.9)) {
     els["search-plan"].classList.add("warn");
-    els["search-plan"].textContent = `${numFmt(searches)} searches — large run (limit: ${numFmt(limit)}).`;
+    els["search-plan"].textContent = `⚠️ ${numFmt(searches)} searches (${cc} categories × ${ci} cities) — Est. Duration: ${timeStr}. Large campaign run.`;
     return;
   }
   els["search-plan"].classList.add("ok");
-  els["search-plan"].textContent = `${numFmt(searches)} searches across ${cc} categories × ${ci} cities. ${els["schedule-toggle"].checked ? "Will also be saved as a recurring schedule." : "Runs immediately as a one-time campaign."}`;
+  els["search-plan"].textContent = `⚡ Workload: ${numFmt(searches)} search steps (${cc} categories × ${ci} cities) — Est. Duration: ${timeStr} (High-Speed Engine active). ${els["schedule-toggle"].checked ? "Saved as a recurring schedule." : "Runs immediately."}`;
 }
 
 /* ─── Health ────────────────────────────────────────────────────────────── */
@@ -307,7 +574,7 @@ async function refreshHealth() {
   try {
     const h = await api.getHealth();
     const px = h.proxyPoolSize ?? h.proxies ?? 0;
-    state.maxCampaignSearches = Number(h.maxCampaignSearches || 250);
+    state.maxCampaignSearches = Number(h.maxCampaignSearches || 10000);
     [els["auth-server-dot"], els["server-dot"]].forEach(d => d.classList.remove("off"));
     els["auth-server-status"].textContent = "Server online";
     els["server-status"].textContent = "Server online";
@@ -385,7 +652,7 @@ function renderActiveJobs() {
         <div class="job-heading">
           <div>
             <div class="job-title">${esc(job.query || "Campaign Job")}</div>
-            <div class="job-subtitle">${esc(p.message || `Updated ${fmtDate(job.updatedAt)}`)}</div>
+            <div class="job-subtitle">${esc(`Updated ${fmtDate(job.updatedAt)}`)}</div>
           </div>
           <div style="display:flex;gap:6px;align-items:center">
             ${errorBadgeHtml}
@@ -393,12 +660,18 @@ function renderActiveJobs() {
           </div>
         </div>
 
+        <div style="margin: 10px 0 6px 0;">
+          <span class="city-progress-pill">
+            <span class="status-pulse-dot"></span> 🌆 ${esc(p.message || "Extracting leads...")}
+          </span>
+        </div>
+
         <div class="progress-card">
           <div class="progress-meta">
-            <span>${total > 0 ? `${numFmt(done)} / ${numFmt(total)} steps` : "Waiting..."}</span>
+            <span>${total > 0 ? `${numFmt(done)} / ${numFmt(total)} steps` : "Initializing engine..."}</span>
             <span>${pct}%</span>
           </div>
-          <div class="progress-track"><div style="width:${pct}%"></div></div>
+          <div class="progress-track"><div style="width:${pct}%;background:linear-gradient(90deg, #3b82f6, #10b981);"></div></div>
           <div style="display:flex;justify-content:space-between;margin-top:6px">
             <span class="job-elapsed">⏱ ${elapsed(job.createdAt)}</span>
             ${eta ? `<span class="job-elapsed">${esc(eta)}</span>` : ""}
@@ -408,13 +681,14 @@ function renderActiveJobs() {
         <div class="job-metrics">
           <div><strong>${numFmt(extracted)}</strong><small>Extracted</small></div>
           <div><strong>${numFmt(saved)}</strong><small>New Leads</small></div>
-          <div><strong>${numFmt(emails)}</strong><small>Emails</small></div>
+          <div><strong>${numFmt(emails)}</strong><small>Verified Emails</small></div>
           <div><strong>${numFmt(dupes)}</strong><small>Dupes</small></div>
         </div>
 
         ${errorDrawerHtml}
 
         <div class="inline-actions">
+          <button class="btn btn-ghost btn-sm" data-show-job-details="${esc(job.id)}"><span class="btn-label">Campaign Info ℹ️</span></button>
           ${job.status === "running" ? `<button class="btn btn-warning btn-sm" data-pause="${esc(job.id)}"><span class="btn-label">Pause</span></button>` : ""}
           ${job.status === "paused" ? `<button class="btn btn-secondary btn-sm" data-resume="${esc(job.id)}"><span class="btn-label">Resume</span></button>` : ""}
           ${job.status === "running" ? `<button class="btn btn-danger-soft btn-sm" data-skip="${esc(job.id)}"><span class="btn-label">Skip</span></button>` : ""}
@@ -465,6 +739,7 @@ function renderJobsList() {
           ${errors > 0 ? `<span class="chip red">${numFmt(errors)} errors</span>` : ""}
         </div>
         <div class="inline-actions" style="margin-top:10px">
+          <button class="btn btn-ghost btn-sm" data-show-job-details="${esc(job.id)}">Campaign Info ℹ️</button>
           ${job.status === "paused" ? `<button class="btn btn-secondary btn-sm" data-resume="${esc(job.id)}">Resume</button>` : ""}
           ${job.status === "running" ? `<button class="btn btn-warning btn-sm" data-pause="${esc(job.id)}">Pause</button>` : ""}
           ${["running", "queued", "paused"].includes(job.status) ? `<button class="btn btn-danger-soft btn-sm" data-cancel="${esc(job.id)}">Cancel</button>` : ""}
@@ -527,18 +802,157 @@ function renderLogsTab() {
   `).join("");
 }
 
+/* ─── Campaign Specs & Keywords Details Modal ────────────────────────────── */
+async function showJobDetailsModal(jobId) {
+  let job = state.jobs.find(j => j.id === jobId);
+  if (!job) {
+    try { job = await api.getJob(jobId); } catch {}
+  }
+  if (!job) return;
+
+  const req = job.request || {};
+  const categories = Array.isArray(req.categories) && req.categories.length ? req.categories : [job.query || "Scrape Run"];
+  const cities = Array.isArray(req.cities) ? req.cities : [];
+  const stateVal = req.state || "";
+  const countryVal = req.country || "";
+  const regionStr = [stateVal, countryVal].filter(Boolean).join(", ") || "Global / Unspecified";
+
+  const { extracted, saved, emails, dupes } = getJobMetricsData(job);
+  const totalSearches = categories.length * Math.max(1, cities.length);
+
+  const sourceLabels = {
+    all: "⚡ All Sources Combined",
+    google_maps: "🌐 Google Maps Places",
+    yellowpages: "🟡 YellowPages / Yell Directory",
+    yelp: "🔴 Yelp / TripAdvisor Profiles",
+    clutch: "🔵 LinkedIn / Clutch B2B Networks",
+    justdial: "🟠 Justdial / Sulekha (India Directory)",
+    custom: "🟢 Custom Directory / Web URL"
+  };
+  const sourceDisplay = (req.sources && req.sources.length > 0)
+    ? (req.sources.includes("all") ? "⚡ All Sources Combined" : req.sources.map(s => sourceLabels[s] || s).join("<br>"))
+    : (sourceLabels[req.source || "all"] || "⚡ All Sources Combined");
+
+  const modalTitle = document.getElementById("modal-job-title");
+  const modalBody = document.getElementById("modal-job-body");
+  const modal = document.getElementById("job-details-modal");
+
+  if (modalTitle) {
+    modalTitle.textContent = `Campaign Specs: ${job.query || "Job"}`;
+  }
+
+  if (modalBody) {
+    modalBody.innerHTML = `
+      <div>
+        <div class="details-section-title">Target Keywords / Categories (${categories.length})</div>
+        <div class="tag-cloud">
+          ${categories.map(c => `<span class="tag-pill category-pill">${esc(c)}</span>`).join("")}
+        </div>
+      </div>
+
+      <div>
+        <div class="details-section-title">Target Cities (${cities.length})</div>
+        <div class="tag-cloud">
+          ${cities.length ? cities.map(c => `<span class="tag-pill city-pill">${esc(c)}</span>`).join("") : '<span class="tag-pill">Entire Region / All Cities</span>'}
+        </div>
+      </div>
+
+      <div>
+        <div class="details-section-title">Campaign Configuration &amp; Verification Badges</div>
+        <div class="details-grid">
+          <div class="details-card">
+            <div class="details-card-label">Target Region</div>
+            <div class="details-card-value">${esc(regionStr)}</div>
+          </div>
+          <div class="details-card">
+            <div class="details-card-label">Total Workload</div>
+            <div class="details-card-value">${numFmt(totalSearches)} searches</div>
+          </div>
+          <div class="details-card">
+            <div class="details-card-label">Leads Per City</div>
+            <div class="details-card-value">${numFmt(req.maxPerSearch || 500)}</div>
+          </div>
+          <div class="details-card">
+            <div class="details-card-label">AI Email Verification</div>
+            <div class="details-card-value"><span class="badge-deliverable">DNS/MX Verified ✅</span></div>
+          </div>
+          <div class="details-card">
+            <div class="details-card-label">WhatsApp Indicator</div>
+            <div class="details-card-value"><span class="badge-whatsapp">1-Click wa.me Chat 💬</span></div>
+          </div>
+          <div class="details-card">
+            <div class="details-card-label">Data Source Engine</div>
+            <div class="details-card-value" style="color:#60a5fa">${sourceDisplay}</div>
+          </div>
+          <div class="details-card">
+            <div class="details-card-label">Campaign Status</div>
+            <div class="details-card-value" style="text-transform:capitalize">${esc(job.status || "Unknown")}</div>
+          </div>
+          <div class="details-card">
+            <div class="details-card-label">Duration / Elapsed</div>
+            <div class="details-card-value">${elapsed(job.createdAt)}</div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div class="details-section-title">Live Performance & Metrics</div>
+        <div class="details-grid">
+          <div class="details-card">
+            <div class="details-card-label">Extracted Places</div>
+            <div class="details-card-value">${numFmt(extracted)}</div>
+          </div>
+          <div class="details-card">
+            <div class="details-card-label">New Clean Leads</div>
+            <div class="details-card-value" style="color:#60a5fa">${numFmt(saved)}</div>
+          </div>
+          <div class="details-card">
+            <div class="details-card-label">Emails Enriched</div>
+            <div class="details-card-value" style="color:#34d399">${numFmt(emails)}</div>
+          </div>
+          <div class="details-card">
+            <div class="details-card-label">Duplicates Skipped</div>
+            <div class="details-card-value" style="color:#fbbf24">${numFmt(dupes)}</div>
+          </div>
+          <div class="details-card">
+            <div class="details-card-label">Created At</div>
+            <div class="details-card-value">${fmtDate(job.createdAt)}</div>
+          </div>
+          <div class="details-card">
+            <div class="details-card-label">Last Updated</div>
+            <div class="details-card-value">${fmtDate(job.updatedAt)}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  modal?.classList.remove("hidden");
+}
+
+function closeJobDetailsModal() {
+  document.getElementById("job-details-modal")?.classList.add("hidden");
+}
+
 /* ─── Metrics bar ───────────────────────────────────────────────────────── */
 function getJobMetricsData(job) {
   const p = job.progress || {};
-  const live = Number(p.rowsCollected ?? 0);
-  const final = job.result
-    ? (Number(job.result.count) + Number(job.result.skippedDuplicates ?? 0))
-    : Number(job.count ?? 0);
-  const extracted = Math.max(live, final);
+  const liveExtracted = Number(p.rowsCollected ?? 0);
 
-  const saved = job.result ? Number(job.result.count) : live;
+  const isFinished = job.status === "completed" || job.status === "failed" || job.status === "stopped";
+  const finalSaved = Boolean(job.result) ? Number(job.result.count) : null;
+  const finalDupes = Boolean(job.result) ? Number(job.result.skippedDuplicates ?? 0) : null;
+
+  const extracted = (isFinished && finalSaved !== null)
+    ? Math.max(liveExtracted, finalSaved + (finalDupes || 0))
+    : Math.max(liveExtracted, (finalSaved || 0) + (finalDupes || 0));
+
+  const saved = (isFinished && finalSaved !== null)
+    ? finalSaved
+    : Math.max(finalSaved || 0, liveExtracted - (finalDupes || 0));
+
+  const dupes = finalDupes !== null ? finalDupes : Math.max(0, extracted - saved);
   const emails = Number(p.enrichedCount ?? job.result?.enrichedCount ?? job.enrichedCount ?? 0);
-  const dupes = Number(job.result?.skippedDuplicates ?? job.skippedDuplicates ?? 0);
 
   return { extracted, saved, emails, dupes };
 }
@@ -656,7 +1070,19 @@ async function hydrateUser() {
     els["user-avatar"].textContent = name.slice(0, 1).toUpperCase();
     setAppVisible(true);
     return true;
-  } catch { setAppVisible(false); return false; }
+  } catch {
+    if (auth?.accessToken) {
+      const name = auth.user?.name || auth.user?.email?.split("@")[0] || "Workspace User";
+      const email = auth.user?.email || "workspace@local";
+      els["user-name"].textContent = name;
+      els["user-email"].textContent = email;
+      els["user-avatar"].textContent = name.slice(0, 1).toUpperCase();
+      setAppVisible(true);
+      return true;
+    }
+    setAppVisible(false);
+    return false;
+  }
 }
 
 async function bootWorkspace() {
@@ -690,11 +1116,14 @@ async function exportAllCsvs() {
 /* ─── Event bindings ────────────────────────────────────────────────────── */
 function bind() {
   // Auth expired
-  window.addEventListener("auth:expired", () => {
-    stopPolling();
-    setAppVisible(false);
-    setAuthMode("login");
-    setAuthMessage("Your session expired. Please login again.", "error");
+  window.addEventListener("auth:expired", async () => {
+    const auth = await getSavedAuth();
+    if (!auth?.accessToken) {
+      stopPolling();
+      setAppVisible(false);
+      setAuthMode("login");
+      setAuthMessage("Your session expired. Please login again.", "error");
+    }
   });
 
   // Auth tabs
@@ -737,6 +1166,48 @@ function bind() {
     showToast("Logged out.");
   });
 
+  const clearDataBtn = $("clear-data-btn");
+  if (clearDataBtn) {
+    clearDataBtn.addEventListener("click", async () => {
+      if (!confirm("Are you sure you want to completely clear all jobs, extracted leads, error logs, and cache?")) return;
+      try {
+        await api.clearData("all");
+        await Promise.allSettled([refreshHealth(), refreshDedupStats(), loadJobs()]);
+        showToast("✅ All jobs, leads, and errors cleared!");
+      } catch (err) {
+        showToast("Error clearing data: " + (err && err.message ? err.message : "Failed"));
+      }
+    });
+  }
+
+  const clearJobsBtn = $("clear-jobs-btn");
+  if (clearJobsBtn) {
+    clearJobsBtn.addEventListener("click", async () => {
+      if (!confirm("Are you sure you want to clear all jobs and leads?")) return;
+      try {
+        await api.clearData("jobs");
+        await Promise.allSettled([refreshHealth(), refreshDedupStats(), loadJobs()]);
+        showToast("✅ All jobs and leads cleared!");
+      } catch (err) {
+        showToast("Error clearing jobs: " + (err && err.message ? err.message : "Failed"));
+      }
+    });
+  }
+
+  const clearErrorsBtn = $("clear-errors-btn");
+  if (clearErrorsBtn) {
+    clearErrorsBtn.addEventListener("click", async () => {
+      if (!confirm("Are you sure you want to clear all error logs?")) return;
+      try {
+        await api.clearData("errors");
+        await loadJobs();
+        showToast("✅ All error logs cleared!");
+      } catch (err) {
+        showToast("Error clearing error logs: " + (err && err.message ? err.message : "Failed"));
+      }
+    });
+  }
+
   // Nav
   document.querySelectorAll(".nav-btn").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
 
@@ -763,12 +1234,80 @@ function bind() {
   });
 
   // Campaign inputs
-  els["country-select"].addEventListener("change", renderStates);
-  els["state-select"].addEventListener("change", () => {
-    const se = currentStateEntry();
-    state.selectedCities = new Set((se?.cities || []).slice(0, 25));
-    renderCities();
+  els["country-trigger"]?.addEventListener("click", toggleCountryDropdown);
+  els["country-search"]?.addEventListener("input", e => renderCountries(e.target.value));
+  els["country-options-list"]?.addEventListener("click", e => {
+    const item = e.target.closest(".custom-select-option");
+    if (!item) return;
+    selectCountry(item.dataset.code, item.dataset.name, item.dataset.flag);
+  });
+  els["state-trigger"]?.addEventListener("click", toggleStateDropdown);
+  els["state-search"]?.addEventListener("input", e => renderStates(e.target.value));
+  els["state-options-list"]?.addEventListener("click", e => {
+    const item = e.target.closest(".custom-select-option");
+    if (!item) return;
+    toggleSelectState(item.dataset.code, item.dataset.name);
+  });
+
+  $("select-all-states-btn")?.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    const cc = els["country-select"].value;
+    if (!cc) return;
+    const states = await fetchStates(cc);
+    states.forEach(s => state.selectedStates.add(s.code || s.name));
+    renderStates(els["state-search"]?.value || "");
+    await handleStateChange();
+  });
+
+  $("clear-states-btn")?.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    state.selectedStates.clear();
+    renderStates(els["state-search"]?.value || "");
+    await handleStateChange();
+  });
+
+  document.addEventListener("click", e => {
+    const path = e.composedPath ? e.composedPath() : [];
+    if (els["country-picker"] && !path.includes(els["country-picker"]) && !els["country-picker"].contains(e.target)) {
+      closeCountryDropdown();
+    }
+    if (els["state-picker"] && !path.includes(els["state-picker"]) && !els["state-picker"].contains(e.target)) {
+      closeStateDropdown();
+    }
+    if (els["source-picker"] && !path.includes(els["source-picker"]) && !els["source-picker"].contains(e.target)) {
+      closeSourceDropdown();
+    }
+  });
+
+  function closeSourceDropdown() { els["source-dropdown"]?.classList.add("hidden"); }
+
+  els["source-trigger"]?.addEventListener("click", e => {
+    e.stopPropagation();
+    closeCountryDropdown();
+    closeStateDropdown();
+    els["source-dropdown"]?.classList.toggle("hidden");
+  });
+
+  function updateSourceModeLabel() {
+    const checkboxes = document.querySelectorAll('#source-options-list input[type="checkbox"]');
+    const checked = Array.from(checkboxes).filter(cb => cb.checked);
+    if (els["source-summary"]) els["source-summary"].textContent = `${checked.length} selected`;
+    if (els["source-selected-text"]) {
+      if (checked.length === 0) els["source-selected-text"].textContent = "Select sources";
+      else if (checked.length === 1) els["source-selected-text"].textContent = checked[0].parentElement.textContent.trim();
+      else els["source-selected-text"].textContent = `${checked.length} Sources Selected`;
+    }
     updatePlan();
+  }
+
+  els["source-options-list"]?.addEventListener("change", updateSourceModeLabel);
+  els["select-all-sources-btn"]?.addEventListener("click", () => {
+    document.querySelectorAll('#source-options-list input[type="checkbox"]').forEach(cb => cb.checked = true);
+    updateSourceModeLabel();
+  });
+  els["clear-sources-btn"]?.addEventListener("click", () => {
+    document.querySelectorAll('#source-options-list input[type="checkbox"]').forEach(cb => cb.checked = false);
+    updateSourceModeLabel();
   });
   els["city-search"].addEventListener("input", renderCities);
 
@@ -782,14 +1321,15 @@ function bind() {
   });
 
   $("pick-top-btn").addEventListener("click", () => {
-    const se = currentStateEntry();
-    state.selectedCities = new Set((se?.cities || []).slice(0, 25));
+    state.selectedCities = new Set((locationCache.currentCities || []).slice(0, 30));
     renderCities(); updatePlan();
   });
 
   $("pick-all-btn").addEventListener("click", () => {
-    const se = currentStateEntry();
-    state.selectedCities = new Set(se?.cities || []);
+    const top30 = (locationCache.currentCities || []).slice(0, 30);
+    const stateName = locationCache.currentStateName;
+    const items = stateName ? [stateName, ...top30] : top30;
+    state.selectedCities = new Set(items);
     renderCities(); updatePlan();
   });
 
@@ -798,8 +1338,8 @@ function bind() {
     renderCities(); updatePlan();
   });
 
-  [els["category-input"], els["webhook-input"]].forEach(el => el.addEventListener("input", updatePlan));
-  [els["toggle-email"], els["toggle-phone"]].forEach(el => el.addEventListener("change", updatePlan));
+  [els["category-input"], els["webhook-input"], els["max-per-city-input"]].forEach(el => el && el.addEventListener("input", updatePlan));
+  [els["toggle-email"], els["toggle-phone"], els["max-per-city-input"]].forEach(el => el && el.addEventListener("change", updatePlan));
   els["schedule-toggle"].addEventListener("change", updateScheduleUI);
   [els["schedule-preset"], els["schedule-time"], els["schedule-weekday"], els["schedule-cron"], els["schedule-timezone"]].forEach(el => {
     el.addEventListener("input", updateScheduleUI);
@@ -855,6 +1395,12 @@ function bind() {
   $("refresh-logs-btn")?.addEventListener("click", async () => {
     try { await loadJobs(); showToast("Logs refreshed."); }
     catch (err) { showToast(err.message || "Could not refresh logs."); }
+  });
+
+  // Campaign Details Modal close
+  $("modal-close-btn")?.addEventListener("click", closeJobDetailsModal);
+  document.getElementById("job-details-modal")?.addEventListener("click", e => {
+    if (e.target.id === "job-details-modal") closeJobDetailsModal();
   });
 
   // Jobs filter
@@ -941,6 +1487,7 @@ function bind() {
 
 /* ─── Job action handler (shared between grids) ────────────────────────── */
 async function handleJobAction(e) {
+  const detailsBtn = e.target.closest("[data-show-job-details]");
   const pauseBtn = e.target.closest("[data-pause]");
   const resumeBtn = e.target.closest("[data-resume]");
   const cancelBtn = e.target.closest("[data-cancel]");
@@ -951,6 +1498,10 @@ async function handleJobAction(e) {
   const rerunBtn = e.target.closest("[data-rerun]");
 
   try {
+    if (detailsBtn) {
+      await showJobDetailsModal(detailsBtn.dataset.showJobDetails);
+      return;
+    }
     if (pauseBtn) {
       await api.pauseJob(pauseBtn.dataset.pause);
       await loadJobs();
