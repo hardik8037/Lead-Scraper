@@ -196,7 +196,9 @@ async function runCampaignSearches(
         continue;
       }
 
-      const sources = (job.request.sources && job.request.sources.length > 0) ? job.request.sources as SourceType[] : ["google_maps" as SourceType];
+      const sources = (job.request.sources && job.request.sources.length > 0) 
+        ? job.request.sources as SourceType[] 
+        : ["google_maps" as SourceType];
       const runGoogleMaps = sources.includes("all" as SourceType) || sources.includes("google_maps" as SourceType);
       const dirSources = sources.includes("all" as SourceType) ? ["yellowpages", "yelp", "clutch", "justdial"] as SourceType[] : sources.filter(s => s !== "google_maps");
 
@@ -254,14 +256,14 @@ async function runCampaignSearches(
             throw err;
           }
           if (msg === "PAUSED") {
-            return { rows, runs, failed, paused: true, remaining: searches.slice(searchIndex) };
+            return { rows: [...rows, ...resultRows], runs, failed, paused: true, remaining: searches.slice(searchIndex) };
           }
           if (msg === "SKIPPED") {
             setSkipRequested(job.id, false);
             hadError = "Skipped by user";
           } else if (isNetworkDisconnectedError(msg)) {
             addJobError(job.id, `Internet disconnected (${msg}). Auto-pausing job.`);
-            return { rows, runs, failed, paused: true, remaining: searches.slice(searchIndex) };
+            return { rows: [...rows, ...resultRows], runs, failed, paused: true, remaining: searches.slice(searchIndex) };
           } else {
             hadError = msg;
             addJobError(job.id, `Google Maps error: ${msg}`);
@@ -319,14 +321,14 @@ async function runCampaignSearches(
             throw err;
           }
           if (msg === "PAUSED") {
-            return { rows, runs, failed, paused: true, remaining: searches.slice(searchIndex) };
+            return { rows: [...rows, ...resultRows], runs, failed, paused: true, remaining: searches.slice(searchIndex) };
           }
           if (msg === "SKIPPED") {
             setSkipRequested(job.id, false);
             hadError = "Skipped by user";
           } else if (isNetworkDisconnectedError(msg)) {
             addJobError(job.id, `Internet disconnected (${msg}). Auto-pausing job.`);
-            return { rows, runs, failed, paused: true, remaining: searches.slice(searchIndex) };
+            return { rows: [...rows, ...resultRows], runs, failed, paused: true, remaining: searches.slice(searchIndex) };
           } else {
             hadError = msg;
             addJobError(job.id, `Directory error: ${msg}`);

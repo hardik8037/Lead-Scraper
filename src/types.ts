@@ -5,6 +5,7 @@ export type SearchRequest = {
 };
 
 export type CampaignRequest = {
+  campaignName?: string;
   categories: string[];
   cities: string[];
   country?: string;
@@ -131,6 +132,8 @@ export type ScrapeJobListItem = {
   createdAt: string;
   updatedAt: string;
   progress: SearchRunProgress;
+  request?: CampaignRequest;
+  result?: Omit<ScrapeJobResult, 'rows'> & { rows: never[] } | null;
   count: number;
   skippedDuplicates: number;
   enrichedCount: number;

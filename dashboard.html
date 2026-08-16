@@ -288,6 +288,61 @@
             } catch (err) { addLog(`Failed to download CSV for #${id.substring(0,6)}: ${err.message}`, 'err'); }
         };
 
+        window.startRenameInline = (id, currentTitle) => {
+            window.editingJobId = id;
+            const titleContainer = document.getElementById(`title-container-${id}`);
+            if (!titleContainer) return;
+            
+            const originalHtml = titleContainer.innerHTML;
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.value = currentTitle;
+            input.style = 'background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: #fff; padding: 2px 6px; border-radius: 4px; font-size: 13px; outline: none; width: 200px; margin-right: 4px;';
+            
+            const saveBtn = document.createElement('button');
+            saveBtn.innerText = '💾';
+            saveBtn.style = 'background: transparent; border: none; cursor: pointer; opacity: 0.8;';
+            
+            const cancelBtn = document.createElement('button');
+            cancelBtn.innerText = '❌';
+            cancelBtn.style = 'background: transparent; border: none; cursor: pointer; opacity: 0.8;';
+            
+            titleContainer.innerHTML = '';
+            titleContainer.appendChild(input);
+            titleContainer.appendChild(saveBtn);
+            titleContainer.appendChild(cancelBtn);
+            input.focus();
+            
+            const finish = async (save) => {
+                const newName = input.value.trim();
+                if (save && newName && newName !== currentTitle) {
+                    titleContainer.innerHTML = `<span style="opacity:0.5;">Saving...</span>`;
+                    try {
+                        addLog(`Renaming job #${id.substring(0,6)}...`, 'info');
+                        const res = await fetch(`${API_BASE}/jobs/${id}/rename`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ name: newName })
+                        });
+                        if (!res.ok) throw new Error('Rename failed');
+                        addLog(`Job renamed successfully.`, 'success');
+                    } catch (err) {
+                        addLog(`Rename failed: ${err.message}`, 'err');
+                    }
+                } else {
+                    titleContainer.innerHTML = originalHtml;
+                }
+                window.editingJobId = null;
+                // Force an immediate update
+                clearTimeout(window.pollTimer);
+                poll();
+            };
+            
+            input.addEventListener('keydown', e => { if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); });
+            saveBtn.addEventListener('click', () => finish(true));
+            cancelBtn.addEventListener('click', () => finish(false));
+        };
+
         const getStatusBadge = (status) => {
             const map = { 'running': 'badge-running', 'paused': 'badge-paused', 'queued': 'badge-queued', 'completed': 'badge-completed', 'failed': 'badge-failed' };
             return `<span class="badge ${map[status] || 'badge-queued'}">${status}</span>`;
@@ -334,19 +389,35 @@
                     hwChart.update();
 
                     const list = document.getElementById('campaigns-list');
-                    if (data.jobs && data.jobs.length > 0) {
-                        list.innerHTML = data.jobs.map(job => {
-                            const req = job.request || {};
-                            const prog = job.progress || {};
-                            const title = req.queries ? `${req.queries.length} queries` : (req.categories ? `${req.categories.length} categories × ${req.cities?.length || 0} cities` : 'Custom search');
-                            const leads = prog.rowsCollected || 0;
-                            const msg = prog.message || 'Initializing...';
-                            const isRunning = job.status === 'running' || job.status === 'queued';
-                            const isPaused = job.status === 'paused';
-                            
-                            return `<div class="campaign-item">
-                                <div class="campaign-header"><div class="campaign-title">${title} <span class="campaign-id">#${job.id.substring(0,8)}</span></div>${getStatusBadge(job.status)}</div>
-                                <div class="campaign-stats"><span>Extracted: <strong>${leads} leads</strong></span><span>Steps: <strong>${prog.processedPlaces || 0} / ${prog.totalPlaces || 0}</strong></span></div>
+                    if (!window.editingJobId) {
+                        if (data.jobs && data.jobs.length > 0) {
+                            list.innerHTML = data.jobs.map(job => {
+                                const req = job.request || {};
+                                const prog = job.progress || {};
+                                const sourceLabels = {
+                                    all: "⚡ All Sources Combined",
+                                    google_maps: "🌐 Google Maps Places",
+                                    yellowpages: "🟡 YellowPages / Yell Directory",
+                                    yelp: "🔴 Yelp / TripAdvisor Profiles",
+                                    clutch: "🔵 LinkedIn / Clutch B2B Networks",
+                                    justdial: "🟠 Justdial / Sulekha (India Directory)",
+                                    custom: "🟢 Custom Directory / Web URL"
+                                };
+                                const sourceDisplay = (req.sources && req.sources.length > 0)
+                                    ? (req.sources.includes("all") ? "⚡ All Sources Combined" : req.sources.map(s => sourceLabels[s] || s).join("<br>"))
+                                    : (sourceLabels[req.source || "google_maps"] || "🌐 Google Maps Places");
+                                const spec = req.queries ? `${req.queries.length} queries` : (req.categories ? `${req.categories.length} categories × ${req.cities?.length || 0} cities` : 'Custom search');
+                                const isNamed = req.campaignName && req.campaignName.trim().length > 0;
+                                const titleHtml = isNamed ? `${req.campaignName} <span style="font-size:11px;opacity:0.6;font-weight:normal;margin-left:4px;">(${spec})</span>` : spec;
+                                const plainTitle = isNamed ? req.campaignName : spec;
+                                const leads = prog.rowsCollected || 0;
+                                const msg = prog.message || 'Initializing...';
+                                const isRunning = job.status === 'running' || job.status === 'queued';
+                                const isPaused = job.status === 'paused';
+                                
+                                return `<div class="campaign-item">
+                                    <div class="campaign-header"><div class="campaign-title" id="title-container-${job.id}" style="display:flex;align-items:center;gap:6px;">${titleHtml} <span class="campaign-id">#${job.id.substring(0,8)}</span> <button class="btn btn-play" style="padding:2px;font-size:12px;opacity:0.6;margin:0;background:transparent;border:none;cursor:pointer;" onclick="startRenameInline('${job.id}', '${plainTitle.replace(/'/g, "\\'")}')" title="Rename Job">✏️</button></div>${getStatusBadge(job.status)}</div>
+                                    <div class="campaign-stats"><span>Extracted: <strong>${leads} leads</strong></span><span>Steps: <strong>${prog.processedPlaces || 0} / ${prog.totalPlaces || 0}</strong></span></div>
                                 <div class="campaign-msg">${msg}</div>
                                 <div class="controls">
                                     <button class="btn btn-play" style="background: rgba(16, 185, 129, 0.2); color: #10b981; border-color: rgba(16, 185, 129, 0.3);" onclick="downloadCsv('${job.id}')">💾 Download CSV</button>
@@ -356,8 +427,9 @@
                                     ${(isRunning || isPaused) && job.request.enableEmailEnrichment ? `<button class="btn btn-play" style="background: rgba(168, 85, 247, 0.2); color: #c084fc; border-color: rgba(168, 85, 247, 0.3);" onclick="controlJob('${job.id}', 'skip-enrichment')">⏭️ Skip Enrichment</button>` : ''}
                                 </div>
                             </div>`;
-                        }).join('');
-                    } else { list.innerHTML = '<div class="empty-state">No active campaigns.</div>'; }
+                            }).join('');
+                        } else { list.innerHTML = '<div class="empty-state">No active campaigns.</div>'; }
+                    }
 
                     const tbody = document.getElementById('telemetry-body');
                     const reqs = data.telemetry?.requests || {};
@@ -407,7 +479,7 @@
                 conn.classList.add('offline');
                 document.getElementById('conn-text').innerText = 'Offline';
             }
-            setTimeout(poll, 2000);
+            window.pollTimer = setTimeout(poll, 2000);
         }
         poll();
     </script>

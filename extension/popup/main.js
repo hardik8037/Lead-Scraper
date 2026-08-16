@@ -84,6 +84,7 @@ function cacheEls() {
     "kpi-sqlite", "kpi-scheduler", "kpi-proxies", "kpi-dedup",
     "user-name", "user-email", "user-avatar",
     "auto-refresh-toggle",
+    "campaign-name",
     "category-input", "country-picker", "country-trigger", "country-selected-text", "country-dropdown", "country-options-list", "country-search", "country-select", "state-picker", "state-trigger", "state-selected-text", "state-dropdown", "state-search", "state-options-list", "state-summary", "state-select", "city-search", "city-list", "city-summary",
     "toggle-email", "toggle-phone", "webhook-input", "test-webhook-btn", "max-per-city-input", "source-picker", "source-trigger", "source-selected-text", "source-dropdown", "source-options-list", "source-summary", "select-all-sources-btn", "clear-sources-btn", "toggle-email-verify", "toggle-whatsapp", "toggle-whatsapp-only",
     "schedule-toggle", "schedule-config", "schedule-name", "schedule-preset",
@@ -98,6 +99,45 @@ function cacheEls() {
     "toast",
   ];
   ids.forEach(id => { els[id] = $(id); });
+}
+
+/* ─── Custom UI Prompt ──────────────────────────────────────────────────── */
+function uiConfirm(message) {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.style = "position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;z-index:9999;backdrop-filter:blur(4px);";
+    
+    const modal = document.createElement("div");
+    modal.style = "background:#1e1e24;border:1px solid rgba(255,255,255,0.1);border-radius:12px;padding:24px;max-width:320px;text-align:center;box-shadow:0 10px 25px rgba(0,0,0,0.5);";
+    
+    const text = document.createElement("div");
+    text.style = "margin-bottom:20px;font-size:15px;color:#fff;";
+    text.textContent = message;
+    
+    const btnRow = document.createElement("div");
+    btnRow.style = "display:flex;gap:12px;justify-content:center;";
+    
+    const btnCancel = document.createElement("button");
+    btnCancel.className = "btn btn-secondary";
+    btnCancel.textContent = "Cancel";
+    
+    const btnOk = document.createElement("button");
+    btnOk.className = "btn btn-primary";
+    btnOk.style = "background:#ef4444;border-color:#ef4444;";
+    btnOk.textContent = "Confirm";
+    
+    const cleanup = () => { if (document.body.contains(overlay)) document.body.removeChild(overlay); };
+    
+    btnCancel.addEventListener("click", () => { cleanup(); resolve(false); });
+    btnOk.addEventListener("click", () => { cleanup(); resolve(true); });
+    
+    btnRow.appendChild(btnCancel);
+    btnRow.appendChild(btnOk);
+    modal.appendChild(text);
+    modal.appendChild(btnRow);
+    overlay.appendChild(modal);
+    document.body.appendChild(overlay);
+  });
 }
 
 /* ─── Toast ─────────────────────────────────────────────────────────────── */
@@ -476,6 +516,7 @@ function cities() {
 function payload() {
   const maxVal = Number(els["max-per-city-input"]?.value);
   return {
+    campaignName: els["campaign-name"]?.value?.trim() || undefined,
     categories: categories(),
     cities: cities(),
     country: els["country-select"]?.value || undefined,
@@ -603,6 +644,15 @@ async function refreshDedupStats() {
   } catch { els["kpi-dedup"].textContent = "-"; }
 }
 
+/* ─── Render functions ────────────────────────────────────────────────────── */
+function getJobDisplayTitle(job) {
+  const req = job.request || {};
+  const spec = req.queries ? `${req.queries.length} queries` : (req.categories ? `${req.categories.length} categories × ${req.cities?.length || 0} cities` : 'Custom search');
+  const isNamed = req.campaignName && req.campaignName.trim().length > 0;
+  const titleHtml = isNamed ? `${esc(req.campaignName)} <span style="font-size:11px;opacity:0.6;font-weight:normal;margin-left:4px;">(${esc(spec)})</span>` : esc(spec);
+  return { titleHtml, plainTitle: isNamed ? req.campaignName : spec };
+}
+
 /* ─── Multi-Job Live Dashboard ──────────────────────────────────────────── */
 function renderActiveJobs() {
   const active = state.jobs.filter(j => ["running", "queued", "paused"].includes(j.status));
@@ -651,7 +701,10 @@ function renderActiveJobs() {
       <article class="active-job-card" data-job-id="${esc(job.id)}">
         <div class="job-heading">
           <div>
-            <div class="job-title">${esc(job.query || "Campaign Job")}</div>
+            <div class="job-title" style="display:flex;align-items:center;gap:6px;">
+              ${getJobDisplayTitle(job).titleHtml}
+              <button class="btn btn-ghost btn-sm" style="padding:2px;font-size:12px;opacity:0.6;" data-rename-job="${esc(job.id)}" title="Rename Job">✏️</button>
+            </div>
             <div class="job-subtitle">${esc(`Updated ${fmtDate(job.updatedAt)}`)}</div>
           </div>
           <div style="display:flex;gap:6px;align-items:center">
@@ -723,7 +776,10 @@ function renderJobsList() {
       <article class="list-card">
         <div class="list-head">
           <div>
-            <div class="list-title">${esc(job.query || "Campaign Job")}</div>
+            <div class="list-title" style="display:flex;align-items:center;gap:6px;">
+              ${getJobDisplayTitle(job).titleHtml}
+              <button class="btn btn-ghost btn-sm" style="padding:2px;font-size:12px;opacity:0.6;" data-rename-job="${esc(job.id)}" title="Rename Job">✏️</button>
+            </div>
             <div class="list-sub">${esc(`Updated ${fmtDate(job.updatedAt)}`)} · Duration: ${elapsed(job.createdAt)}</div>
           </div>
           <div style="display:flex;gap:6px;align-items:center">
@@ -831,7 +887,7 @@ async function showJobDetailsModal(jobId) {
   };
   const sourceDisplay = (req.sources && req.sources.length > 0)
     ? (req.sources.includes("all") ? "⚡ All Sources Combined" : req.sources.map(s => sourceLabels[s] || s).join("<br>"))
-    : (sourceLabels[req.source || "all"] || "⚡ All Sources Combined");
+    : (sourceLabels[req.source || "google_maps"] || "🌐 Google Maps Places");
 
   const modalTitle = document.getElementById("modal-job-title");
   const modalBody = document.getElementById("modal-job-body");
@@ -1004,7 +1060,7 @@ async function loadJobs() {
   // Schedule next poll: 2s if active jobs exist, 60s (1 min) if idle
   stopPolling();
   const hasActive = state.jobs.some(j => ["running", "queued"].includes(j.status));
-  if (state.autoRefresh) {
+  if (state.autoRefresh && !state.editingJobId) {
     const delay = hasActive ? 2000 : 60000;
     state.pollTimer = setTimeout(() => loadJobs().catch(() => {}), delay);
   }
@@ -1169,7 +1225,7 @@ function bind() {
   const clearDataBtn = $("clear-data-btn");
   if (clearDataBtn) {
     clearDataBtn.addEventListener("click", async () => {
-      if (!confirm("Are you sure you want to completely clear all jobs, extracted leads, error logs, and cache?")) return;
+      if (!(await uiConfirm("Are you sure you want to completely clear all jobs, extracted leads, error logs, and cache?"))) return;
       try {
         await api.clearData("all");
         await Promise.allSettled([refreshHealth(), refreshDedupStats(), loadJobs()]);
@@ -1183,7 +1239,7 @@ function bind() {
   const clearJobsBtn = $("clear-jobs-btn");
   if (clearJobsBtn) {
     clearJobsBtn.addEventListener("click", async () => {
-      if (!confirm("Are you sure you want to clear all jobs and leads?")) return;
+      if (!(await uiConfirm("Are you sure you want to clear all jobs and leads?"))) return;
       try {
         await api.clearData("jobs");
         await Promise.allSettled([refreshHealth(), refreshDedupStats(), loadJobs()]);
@@ -1197,7 +1253,7 @@ function bind() {
   const clearErrorsBtn = $("clear-errors-btn");
   if (clearErrorsBtn) {
     clearErrorsBtn.addEventListener("click", async () => {
-      if (!confirm("Are you sure you want to clear all error logs?")) return;
+      if (!(await uiConfirm("Are you sure you want to clear all error logs?"))) return;
       try {
         await api.clearData("errors");
         await loadJobs();
@@ -1228,7 +1284,7 @@ function bind() {
 
   // Clear dedup
   $("clear-dedup-btn").addEventListener("click", async () => {
-    if (!confirm("Clear the dedup store? This will allow previously seen listings to be exported again.")) return;
+    if (!(await uiConfirm("Clear the dedup store? This will allow previously seen listings to be exported again."))) return;
     try { await api.clearDedup(); await refreshDedupStats(); showToast("Dedup store cleared."); addActivity("Dedup store cleared.", "warning"); }
     catch (err) { showToast(err.message || "Could not clear dedup."); }
   });
@@ -1424,7 +1480,7 @@ function bind() {
   els["schedule-list"].addEventListener("click", async e => {
     const btn = e.target.closest("[data-schedule-delete]");
     if (!btn) return;
-    if (!confirm("Delete this schedule?")) return;
+    if (!(await uiConfirm("Delete this schedule?"))) return;
     try { await api.deleteSchedule(btn.dataset.scheduleDelete); await loadSchedules(); showToast("Schedule deleted."); addActivity("Schedule deleted.", "warning"); }
     catch (err) { showToast(err.message || "Could not delete schedule."); }
   });
@@ -1463,7 +1519,7 @@ function bind() {
 
   els["bulk-cancel-btn"].addEventListener("click", async () => {
     const active = state.jobs.filter(j => ["running", "queued", "paused"].includes(j.status));
-    if (!confirm(`Cancel ${active.length} active job${active.length !== 1 ? "s" : ""}?`)) return;
+    if (!(await uiConfirm(`Cancel ${active.length} active job${active.length !== 1 ? "s" : ""}?`))) return;
     for (const j of active) { try { await api.cancelJob(j.id); } catch {} }
     await loadJobs();
     showToast(`Cancelled ${active.length} job${active.length !== 1 ? "s" : ""}.`);
@@ -1492,6 +1548,7 @@ async function handleJobAction(e) {
   const resumeBtn = e.target.closest("[data-resume]");
   const cancelBtn = e.target.closest("[data-cancel]");
   const skipBtn = e.target.closest("[data-skip]");
+  const renameBtn = e.target.closest("[data-rename-job]");
   const viewBtn = e.target.closest("[data-job-view]");
   const dlBtn = e.target.closest("[data-job-download]");
   const dlFullBtn = e.target.closest("[data-job-download-full]");
@@ -1517,7 +1574,7 @@ async function handleJobAction(e) {
       return;
     }
     if (cancelBtn) {
-      if (!confirm("Cancel this job?")) return;
+      if (!(await uiConfirm("Cancel this job?"))) return;
       await api.cancelJob(cancelBtn.dataset.cancel);
       await loadJobs();
       addActivity("Job cancelled.", "error");
@@ -1529,6 +1586,62 @@ async function handleJobAction(e) {
       await loadJobs();
       addActivity("Search skipped.", "warning");
       showToast("Skip requested.");
+      return;
+    }
+    if (renameBtn) {
+      state.editingJobId = renameBtn.dataset.renameJob;
+      stopPolling();
+      
+      const card = renameBtn.closest("article");
+      const titleContainer = card.querySelector(".job-title, .list-title");
+      const job = state.jobs.find(j => j.id === state.editingJobId);
+      const originalHtml = titleContainer.innerHTML;
+      
+      const { plainTitle } = getJobDisplayTitle(job);
+
+      const input = document.createElement("input");
+      input.type = "text";
+      input.value = plainTitle;
+      input.className = "input";
+      input.style = "padding: 2px 6px; font-size: 13px; margin-right: 4px; width: 200px;";
+      
+      const saveBtn = document.createElement("button");
+      saveBtn.textContent = "💾";
+      saveBtn.className = "btn btn-ghost btn-sm";
+      saveBtn.style = "padding: 2px; font-size: 12px;";
+      
+      const cancelBtn = document.createElement("button");
+      cancelBtn.textContent = "❌";
+      cancelBtn.className = "btn btn-ghost btn-sm";
+      cancelBtn.style = "padding: 2px; font-size: 12px;";
+      
+      titleContainer.innerHTML = "";
+      titleContainer.appendChild(input);
+      titleContainer.appendChild(saveBtn);
+      titleContainer.appendChild(cancelBtn);
+      input.focus();
+      
+      const finish = async (save) => {
+          if (save) {
+              const newName = input.value.trim();
+              if (newName && newName !== (job?.query || "")) {
+                  titleContainer.innerHTML = '<span style="opacity:0.5;">Saving...</span>';
+                  try {
+                      await api.renameJob(state.editingJobId, newName);
+                      showToast("Job renamed.");
+                  } catch (e) {
+                      showToast(e.message || "Failed to rename.");
+                  }
+              }
+          }
+          state.editingJobId = null;
+          titleContainer.innerHTML = originalHtml; 
+          await loadJobs(); // Restarts polling and re-renders
+      };
+      
+      input.addEventListener("keydown", e => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); });
+      saveBtn.addEventListener("click", () => finish(true));
+      cancelBtn.addEventListener("click", () => finish(false));
       return;
     }
     if (viewBtn) {

@@ -79,7 +79,11 @@ const requestFallback: CampaignRequest = {
 };
 
 function rowToJob(row: Row): ScrapeJob {
-  const request = parseJson<CampaignRequest>(row.request_json, requestFallback);
+  const request = parseJson<CampaignRequest & { source?: string }>(row.request_json, requestFallback);
+  // Backwards compatibility for older jobs
+  if (!request.sources && request.source) {
+    request.sources = [request.source];
+  }
   const resumeState = parseJson<PausedJobState | null>(row.resume_state_json, null);
   let result = parseJson<ScrapeJobResult | null>(row.result_json, null);
 
@@ -204,6 +208,19 @@ export function updateJob(
     updated_at: next.updatedAt,
   });
 
+  return next;
+}
+
+export function renameJob(id: string, newName: string): ScrapeJob | null {
+  const existing = getJob(id);
+  if (!existing) return null;
+  const nextRequest = { ...existing.request, campaignName: newName };
+  const next = { ...existing, query: newName, request: nextRequest, updatedAt: new Date().toISOString() };
+  db.prepare(`
+    UPDATE jobs SET query = @query, request_json = @request_json, updated_at = @updated_at WHERE id = @id
+  `).run({
+    id, query: next.query, request_json: JSON.stringify(next.request), updated_at: next.updatedAt
+  });
   return next;
 }
 

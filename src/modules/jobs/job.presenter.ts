@@ -11,14 +11,19 @@ export function toListItem(job: ScrapeJob): ScrapeJobListItem {
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
     progress: job.progress,
+    request: job.request,
     count: Math.max(liveRows, finalRows),
     skippedDuplicates: job.result?.skippedDuplicates ?? 0,
     enrichedCount: job.result?.enrichedCount ?? (job.progress?.enrichedCount ?? 0),
     errorCount: job.errorLog.length,
     downloadName: job.result?.downloadName ?? null,
-    csvUrl: job.result?.files.csvUrl ?? null,
+    csvUrl: job.result?.files?.csvUrl ?? null,
     fullDownloadName: job.result?.fullDownloadName ?? null,
     fullCsvUrl: job.result?.fullFiles?.csvUrl ?? null,
     error: job.error,
+    result: job.result ? {
+      ...job.result,
+      rows: [] // Omit rows to save bandwidth in list view
+    } : null,
   };
 }

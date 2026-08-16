@@ -206,6 +206,7 @@ export const api = {
   startCampaign: payload => request("/api/jobs/maps", { method: "POST", body: JSON.stringify(payload) }),
   pauseJob: id => request(`/api/jobs/${id}/pause`, { method: "POST" }),
   resumeJob: id => request(`/api/jobs/${id}/resume`, { method: "POST" }),
+  renameJob: (id, name) => request(`/api/jobs/${id}/rename`, { method: "POST", body: JSON.stringify({ name }) }),
   skipJob: id => request(`/api/jobs/${id}/skip`, { method: "POST" }),
   cancelJob: id => request(`/api/jobs/${id}/cancel`, { method: "POST" }),
   getSchedules: () => request("/api/schedules"),

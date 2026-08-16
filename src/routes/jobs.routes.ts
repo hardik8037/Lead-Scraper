@@ -3,7 +3,7 @@ import { CFG } from "../config";
 import { buildBaseUrl } from "../core/runtime";
 import { requireAuthOrApiKey } from "../middleware/requireAuthOrApiKey";
 import { strictLimiter } from "../middleware/rateLimit";
-import { getJob, getResumeState, listJobs, setPauseRequested, setSkipRequested, updateJob, setCancelRequested, saveResumeState, clearAllJobs, clearAllErrorLogs, skipEmailEnrichment } from "../storage/jobStore";
+import { getJob, getResumeState, listJobs, setPauseRequested, setSkipRequested, updateJob, setCancelRequested, saveResumeState, clearAllJobs, clearAllErrorLogs, skipEmailEnrichment, renameJob } from "../storage/jobStore";
 import { clearSeen } from "../storage/dedupStore";
 import { clearAllJobStates } from "../storage/jobPersist";
 import { toCampaignRequest, requestSearchCount } from "../modules/campaigns/campaignInputs";
@@ -62,6 +62,21 @@ export function registerJobRoutes(app: Express): void {
       return;
     }
     res.json({ errorLog: job.errorLog });
+  });
+
+  app.post("/api/jobs/:id/rename", requireAuthOrApiKey, (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) {
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+    const { name } = req.body || {};
+    if (!name || typeof name !== "string" || !name.trim()) {
+      res.status(400).json({ error: "Name is required." });
+      return;
+    }
+    renameJob(job.id, name.trim());
+    res.json({ ok: true });
   });
 
   app.post("/api/jobs/maps", requireAuthOrApiKey, strictLimiter, (req, res) => {

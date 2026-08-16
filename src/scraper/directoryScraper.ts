@@ -2,6 +2,7 @@ import { chromium, Browser, BrowserContext, Page } from "playwright";
 import { browserPool, IBrowserWorker, metricsCollector, ErrorCategory } from "../browser";
 import { LeadRecord, SearchRequest, SearchRunProgress } from "../types";
 import { formatPhoneNumber } from "../utils/phone";
+import { SearchOptions } from "./googleMaps";
 
 export type SourceType = "google_maps" | "yellowpages" | "yelp" | "clutch" | "justdial" | "custom" | "all";
 
@@ -221,18 +222,27 @@ async function deepEnrichLeadContact(ctx: BrowserContext, lead: LeadRecord): Pro
   let foundEmail = lead.email || "";
   let foundWebsite = (lead.website && isOfficialBusinessWebsite(lead.website)) ? lead.website : "";
 
-  const page = await ctx.newPage();
-  try {
-    const cleanBrand = getSearchableBrandName(lead.name);
-    const query = `${cleanBrand} ${lead.city} official website contact phone email`;
-    const searchUrls = [
-      `https://search.yahoo.com/search?p=${encodeURIComponent(query)}`,
-      `https://www.bing.com/search?q=${encodeURIComponent(query)}`,
-      `https://www.ecosia.org/search?q=${encodeURIComponent(query)}`
-    ];
+    const page = await ctx.newPage();
+    await page.route("**/*", route => {
+      const type = route.request().resourceType();
+      if (["image", "media", "font", "stylesheet"].includes(type)) {
+        route.abort().catch(() => {});
+      } else {
+        route.continue().catch(() => {});
+      }
+    });
 
-  for (const sUrl of searchUrls) {
-    if (foundPhone && (foundEmail || foundWebsite)) break;
+    try {
+      const cleanBrand = getSearchableBrandName(lead.name);
+      const query = `${cleanBrand} ${lead.city} official website contact phone email`;
+      const searchUrls = [
+        `https://search.yahoo.com/search?p=${encodeURIComponent(query)}`,
+        `https://www.bing.com/search?q=${encodeURIComponent(query)}`,
+        `https://www.ecosia.org/search?q=${encodeURIComponent(query)}`
+      ];
+
+      for (const sUrl of searchUrls) {
+        if ((foundPhone && foundEmail) || foundWebsite) break;
     try {
       await gotoWithTelemetry(page, sUrl, 8000);
       await page.waitForTimeout(800);
@@ -377,7 +387,8 @@ async function scrapeWebIndexDiscovery(
   request: SearchRequest,
   sourceDisplayName: string,
   existingNames: Set<string>,
-  maxTarget: number
+  maxTarget: number,
+  options?: SearchOptions
 ): Promise<LeadRecord[]> {
   const discovered: LeadRecord[] = [];
   const queries: string[] = [];
@@ -417,6 +428,9 @@ async function scrapeWebIndexDiscovery(
   }
 
   for (const query of queries) {
+    if (options?.isCancelled?.()) throw new Error("CANCELLED");
+    if (options?.isPaused?.()) throw new Error("PAUSED");
+    if (options?.isSkipped?.()) throw new Error("SKIPPED");
     if (discovered.length >= maxTarget) break;
 
     for (let pageNum = 0; pageNum < 5; pageNum++) {
@@ -431,6 +445,9 @@ async function scrapeWebIndexDiscovery(
       ];
 
       for (const sUrl of searchUrls) {
+        if (options?.isCancelled?.()) throw new Error("CANCELLED");
+        if (options?.isPaused?.()) throw new Error("PAUSED");
+        if (options?.isSkipped?.()) throw new Error("SKIPPED");
         if (discovered.length >= maxTarget) break;
         await page.goto(sUrl, { waitUntil: "domcontentloaded", timeout: 10000 }).catch(() => {});
         await page.waitForTimeout(1000);
@@ -547,7 +564,9 @@ export async function searchDirectorySource(
     const page = await ctx.newPage();
 
     for (const currentEngine of enginesToRun) {
-      if (options?.isCancelled?.() || options?.isPaused?.() || options?.isSkipped?.()) break;
+      if (options?.isCancelled?.()) throw new Error("CANCELLED");
+      if (options?.isPaused?.()) throw new Error("PAUSED");
+      if (options?.isSkipped?.()) throw new Error("SKIPPED");
 
       const engineDisplayName =
         currentEngine === "clutch"
@@ -775,7 +794,8 @@ export async function searchDirectorySource(
             request,
             engineDisplayName,
             existingNames,
-            targetPerEngine - engineLeads.length
+            targetPerEngine - engineLeads.length,
+            options
           );
           engineLeads.push(...discovered);
         } catch (e) {
@@ -793,17 +813,20 @@ export async function searchDirectorySource(
         latestRows: [...allCollectedLeads, ...engineLeads],
       });
 
-      const CONCURRENCY = 6;
+      const CONCURRENCY = 12;
       for (let i = 0; i < engineLeads.length; i += CONCURRENCY) {
         if (options?.isCancelled?.() || options?.isPaused?.() || options?.isSkipped?.()) break;
         
         const chunk = engineLeads.slice(i, i + CONCURRENCY);
         await Promise.all(
           chunk.map(async (lead, idx) => {
+            if (options?.isCancelled?.()) throw new Error("CANCELLED");
+            if (options?.isPaused?.()) throw new Error("PAUSED");
+            if (options?.isSkipped?.()) throw new Error("SKIPPED");
             if (!lead.phone || lead.phone.length < 6 || !lead.email) {
               try {
                 // Micro-stagger tab launches to prevent search engine rate-limits (HTTP 429) and preserve 100% extraction quality
-                await new Promise(r => setTimeout(r, idx * 600));
+                await new Promise(r => setTimeout(r, idx * 250));
                 if (ctx) engineLeads[i + idx] = await deepEnrichLeadContact(ctx, lead);
               } catch (err) {
                 // Retain existing lead if enrichment throws
@@ -836,6 +859,10 @@ export async function searchDirectorySource(
     }
   } catch (e) {
     console.error("Directory scraper error:", e);
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg === "CANCELLED" || msg === "PAUSED" || msg === "SKIPPED") {
+      throw e;
+    }
   } finally {
     if (ctx) await ctx.close().catch(() => {});
     if (worker) worker.release();

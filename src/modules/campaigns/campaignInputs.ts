@@ -10,6 +10,7 @@ export function toCampaignRequest(body: Record<string, unknown>): CampaignReques
   const categories = uniq([...sanitizeList(body.categories), ...sanitizeList(body.category)]);
   const cities = uniq([...sanitizeList(body.cities), ...sanitizeList(body.city)]);
   const country = sanitize(body.country, 100) || undefined;
+  const campaignName = sanitize(body.campaignName, 200) || undefined;
   const sources = uniq([...sanitizeList(body.sources), ...sanitizeList(body.source)]);
   if (sources.length === 0) sources.push("google_maps");
   const legacyEnable = body.enableEnrichment === true || body.enableEnrichment === "true";
@@ -20,7 +21,7 @@ export function toCampaignRequest(body: Record<string, unknown>): CampaignReques
   const whatsappOnly = body.whatsappOnly === true || body.whatsappOnly === "true";
 
   if (!categories.length || !cities.length) return null;
-  return { categories, cities, country, sources, enableEmailEnrichment, enablePhoneEnrichment, webhookUrl, maxPerSearch, whatsappOnly };
+  return { campaignName, categories, cities, country, sources, enableEmailEnrichment, enablePhoneEnrichment, webhookUrl, maxPerSearch, whatsappOnly };
 }
 
 export function toSearchRequests(request: CampaignRequest): SearchRequest[] {
@@ -34,12 +35,16 @@ export function requestSearchCount(request: CampaignRequest): number {
 }
 
 export function campaignQueryLabel(request: CampaignRequest): string {
+  if (request.campaignName) return request.campaignName;
   return request.categories.length === 1 && request.cities.length === 1
     ? `${request.categories[0]} in ${request.cities[0]}`
     : `${request.categories.length} categories × ${request.cities.length} cities`;
 }
 
 export function exportLabel(request: CampaignRequest): string {
+  if (request.campaignName) {
+    return request.campaignName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
+  }
   return request.categories.length === 1 && request.cities.length === 1
     ? `${request.categories[0]}-${request.cities[0]}`
     : `campaign-${request.categories.length}x${request.cities.length}`;
