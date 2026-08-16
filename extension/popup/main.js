@@ -846,7 +846,7 @@ async function showJobDetailsModal(jobId) {
       <div>
         <div class="details-section-title">Target Keywords / Categories (${categories.length})</div>
         <div class="tag-cloud">
-          ${categories.map(c => `<span class="tag-pill category-pill">${esc(c)}</span>`).join("")}
+          ${categories.map((c, i) => `<span class="tag-pill category-pill">${i + 1}. ${esc(c)}</span>`).join("")}
         </div>
       </div>
 
