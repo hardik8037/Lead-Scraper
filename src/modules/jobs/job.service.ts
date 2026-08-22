@@ -259,8 +259,7 @@ async function runCampaignSearches(
             return { rows: [...rows, ...resultRows], runs, failed, paused: true, remaining: searches.slice(searchIndex) };
           }
           if (msg === "SKIPPED") {
-            setSkipRequested(job.id, false);
-            hadError = "Skipped by user";
+            throw err;
           } else if (isNetworkDisconnectedError(msg)) {
             addJobError(job.id, `Internet disconnected (${msg}). Auto-pausing job.`);
             return { rows: [...rows, ...resultRows], runs, failed, paused: true, remaining: searches.slice(searchIndex) };
@@ -324,8 +323,7 @@ async function runCampaignSearches(
             return { rows: [...rows, ...resultRows], runs, failed, paused: true, remaining: searches.slice(searchIndex) };
           }
           if (msg === "SKIPPED") {
-            setSkipRequested(job.id, false);
-            hadError = "Skipped by user";
+            throw err;
           } else if (isNetworkDisconnectedError(msg)) {
             addJobError(job.id, `Internet disconnected (${msg}). Auto-pausing job.`);
             return { rows: [...rows, ...resultRows], runs, failed, paused: true, remaining: searches.slice(searchIndex) };

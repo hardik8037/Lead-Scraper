@@ -536,9 +536,9 @@ export async function searchDirectorySource(
     return []; // Handled directly by Google Maps engine in job.service.ts
   }
 
-  if (options?.isCancelled?.() || options?.isPaused?.() || options?.isSkipped?.()) {
-    return [];
-  }
+  if (options?.isCancelled?.()) throw new Error("CANCELLED");
+  if (options?.isPaused?.()) throw new Error("PAUSED");
+  if (options?.isSkipped?.()) throw new Error("SKIPPED");
 
   const enginesToRun: SourceType[] = sources.includes("all")
     ? ["yellowpages", "yelp", "clutch", "justdial"]
@@ -815,7 +815,9 @@ export async function searchDirectorySource(
 
       const CONCURRENCY = 12;
       for (let i = 0; i < engineLeads.length; i += CONCURRENCY) {
-        if (options?.isCancelled?.() || options?.isPaused?.() || options?.isSkipped?.()) break;
+        if (options?.isCancelled?.()) throw new Error("CANCELLED");
+        if (options?.isPaused?.()) throw new Error("PAUSED");
+        if (options?.isSkipped?.()) throw new Error("SKIPPED");
         
         const chunk = engineLeads.slice(i, i + CONCURRENCY);
         await Promise.all(
