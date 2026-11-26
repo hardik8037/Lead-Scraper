@@ -78,7 +78,7 @@ const requestFallback: CampaignRequest = {
   webhookUrl: null,
 };
 
-function rowToJob(row: Row): ScrapeJob {
+function rowToJob(row: Row, includePayloads: boolean = true): ScrapeJob {
   const request = parseJson<CampaignRequest & { source?: string }>(row.request_json, requestFallback);
   // Backwards compatibility for older jobs
   if (!request.sources && request.source) {
@@ -96,15 +96,15 @@ function rowToJob(row: Row): ScrapeJob {
         count: mergedRows.length,
         skippedDuplicates: dupes,
         enrichedCount: mergedRows.filter(r => Boolean(r.email)).length,
-        rows: mergedRows,
-        csv: toCsv(mergedRows),
+        rows: includePayloads ? mergedRows : [],
+        csv: includePayloads ? toCsv(mergedRows) : "",
         downloadName: `partial-${row.id.slice(0, 8)}.csv`,
         runs: resumeState.completedRuns || [],
         files: {
           csvUrl: "",
           jsonUrl: "",
         },
-        fullCsv: toCsv(resumeState.collectedRows),
+        fullCsv: includePayloads ? toCsv(resumeState.collectedRows) : "",
         fullDownloadName: `partial-${row.id.slice(0, 8)}-full.csv`,
         fullCount: resumeState.collectedRows.length,
         fullFiles: {
@@ -172,7 +172,7 @@ export function listJobs(ownerUserId?: string | null): ScrapeJob[] {
   const rows = typeof ownerUserId === "string"
     ? db.prepare("SELECT * FROM jobs WHERE owner_user_id = ? ORDER BY updated_at DESC").all(ownerUserId) as Row[]
     : db.prepare("SELECT * FROM jobs ORDER BY updated_at DESC").all() as Row[];
-  return rows.map(rowToJob);
+  return rows.map(row => rowToJob(row, false));
 }
 
 export function updateJob(

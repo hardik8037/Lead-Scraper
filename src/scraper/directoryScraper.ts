@@ -551,6 +551,7 @@ export async function searchDirectorySource(
   let worker: IBrowserWorker | null = null;
   let browser: Browser | null = null;
   let ctx: BrowserContext | null = null;
+  let abortWatcher: NodeJS.Timeout | undefined;
 
   try {
     worker = await browserPool.acquire("directories");
@@ -561,6 +562,13 @@ export async function searchDirectorySource(
       locale: "en-US",
     });
     metricsCollector.attachNetworkTracker(ctx);
+    
+    abortWatcher = setInterval(() => {
+      if (options?.isCancelled?.() || options?.isPaused?.() || options?.isSkipped?.()) {
+        ctx?.close().catch(() => {});
+      }
+    }, 500);
+
     const page = await ctx.newPage();
 
     for (const currentEngine of enginesToRun) {
@@ -860,12 +868,17 @@ export async function searchDirectorySource(
       });
     }
   } catch (e) {
+    if (options?.isCancelled?.()) throw new Error("CANCELLED");
+    if (options?.isPaused?.()) throw new Error("PAUSED");
+    if (options?.isSkipped?.()) throw new Error("SKIPPED");
+    
     console.error("Directory scraper error:", e);
     const msg = e instanceof Error ? e.message : String(e);
     if (msg === "CANCELLED" || msg === "PAUSED" || msg === "SKIPPED") {
       throw e;
     }
   } finally {
+    if (typeof abortWatcher !== "undefined") clearInterval(abortWatcher);
     if (ctx) await ctx.close().catch(() => {});
     if (worker) worker.release();
   }

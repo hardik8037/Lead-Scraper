@@ -327,6 +327,13 @@ async function extractWithRetry(browser: any, url: string, city: string, options
 
     const context = await createSingleContext(browser, proxySeed);
     const page = await context.newPage();
+
+    const abortWatcher = setInterval(() => {
+      if (options.isCancelled?.() || options.isPaused?.() || options.isSkipped?.()) {
+        context.close().catch(() => {});
+      }
+    }, 500);
+
     try {
       const row = await extractDetails(page, url, city, options);
       if (row?.name) {
@@ -347,6 +354,7 @@ async function extractWithRetry(browser: any, url: string, city: string, options
       metricsCollector.recordError(domain, ErrorCategory.NETWORK);
       if (attempt < 2) await sleep(T.retryBackoff(attempt));
     } finally {
+      clearInterval(abortWatcher);
       await page.close().catch(() => {});
       await context.close().catch(() => {});
     }
@@ -411,6 +419,12 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
   const page = await searchContext.newPage();
   const query = `${request.category} in ${request.city}`;
   const searchUrl = `https://www.google.com/maps/search/${encodeURIComponent(query)}`;
+
+  const abortWatcher = setInterval(() => {
+    if (options.isCancelled?.() || options.isPaused?.() || options.isSkipped?.()) {
+      searchContext.close().catch(() => {});
+    }
+  }, 500);
 
   try {
     dbg("start", query);
@@ -493,7 +507,13 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
     const valid = rows.filter((r): r is LeadRecord => Boolean(r?.name));
     if (captchaHit) console.warn(`[scraper] CAPTCHA mid-run for "${query}". Partial: ${valid.length}`);
     return valid;
+  } catch (err) {
+    if (options.isCancelled?.()) throw new Error("CANCELLED");
+    if (options.isPaused?.()) throw new Error("PAUSED");
+    if (options.isSkipped?.()) throw new Error("SKIPPED");
+    throw err;
   } finally {
+    clearInterval(abortWatcher);
     await searchContext.close().catch(() => {});
     worker.release();
   }

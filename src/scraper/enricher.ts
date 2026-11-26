@@ -167,11 +167,20 @@ export async function enrichRows(
   const results: LeadRecord[] = [...rows];
   let enrichedCount = results.slice(0, startIndex).filter(r => r.email).length;
 
-  const concurrency = 5;
-  for (let i = startIndex; i < rows.length; i += concurrency) {
-    if (isCancelled?.() || isPaused?.() || isSkipRequested?.()) break;
+  const abortWatcher = setInterval(() => {
+    if (isCancelled?.() || isPaused?.() || isSkipRequested?.()) {
+      ctx.close().catch(() => {});
+    }
+  }, 500);
 
-    const chunk = rows.slice(i, i + concurrency);
+  try {
+    const concurrency = 5;
+    for (let i = startIndex; i < rows.length; i += concurrency) {
+      if (isCancelled?.()) throw new Error("CANCELLED");
+      if (isPaused?.()) throw new Error("PAUSED");
+      if (isSkipRequested?.()) throw new Error("SKIPPED");
+
+      const chunk = rows.slice(i, i + concurrency);
     await Promise.all(chunk.map(async (row, idx) => {
       const realIdx = i + idx;
       try {
@@ -203,8 +212,16 @@ export async function enrichRows(
     }));
 
     const doneCount = Math.min(i + concurrency, rows.length);
-    onProgress?.(doneCount, rows.length, enrichedCount);
-  }
+      onProgress?.(doneCount, rows.length, enrichedCount);
+    }
 
-  return results;
+    return results;
+  } catch (err) {
+    if (isCancelled?.()) throw new Error("CANCELLED");
+    if (isPaused?.()) throw new Error("PAUSED");
+    if (isSkipRequested?.()) throw new Error("SKIPPED");
+    throw err;
+  } finally {
+    clearInterval(abortWatcher);
+  }
 }
