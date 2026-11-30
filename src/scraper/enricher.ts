@@ -1,12 +1,12 @@
 import { BrowserContext, Page } from "playwright";
 import { LeadRecord } from "../types";
-import { formatPhoneNumber } from "../utils/phone";
+import { cleanPhone } from "../utils/phone";
 import { isOfficialBusinessWebsite } from "./directoryScraper";
 
 const ENRICH_TIMEOUT  = Number(process.env.ENRICH_PAGE_TIMEOUT_MS ?? 8000);
 const ENRICH_SETTLE   = Number(process.env.ENRICH_SETTLE_MS ?? 1000);
 
-const EMAIL_RE = /[\w.+\-]+@[\w\-]+\.[\w.]{2,}/gi;
+const EMAIL_RE = /[a-z0-9._%+\-]+@[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.[a-z]{2,10}\b/gi;
 const PHONE_RE = /(?:\+?\d{1,3}[\s.-]?)?\(?\d{2,5}\)?[\s.-]?\d{3,5}[\s.-]?\d{3,5}/g;
 
 const EMAIL_BLACKLIST = [
@@ -29,16 +29,20 @@ export type EnrichmentOptions = {
   enablePhone: boolean;
 };
 
+const FILE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|ico|css|js|json|mp4|webm|pdf|woff2?|ttf)$/i;
+
 function isValidEmail(e: string): boolean {
-  if (!e || e.length < 6 || !e.includes("@") || !e.includes(".")) return false;
-  const lower = e.toLowerCase();
+  if (!e || e.length < 6 || e.length > 80 || !e.includes("@") || !e.includes(".")) return false;
+  const lower = e.toLowerCase().trim();
+  if (FILE_EXT.test(lower)) return false;                 // logo@2x.png, sprite@3x.webp
+  const [local, domain] = lower.split("@");
+  if (!local || !domain || /^\d+$/.test(local)) return false;
+  if (/\d+x$/.test(local) || /^[a-f0-9]{24,}$/.test(local)) return false; // retina names, hashes
   return !EMAIL_BLACKLIST.some(bad => lower.includes(bad));
 }
 
 function normalizePhone(v: string): string {
-  const formatted = formatPhoneNumber(v);
-  if (formatted.length < 7 || formatted.length > 15) return "";
-  return formatted;
+  return cleanPhone(v);
 }
 
 function extractEmailsFromText(text: string): string[] {
@@ -51,102 +55,178 @@ function extractPhonesFromText(text: string): string[] {
   return [...new Set(matches.map(normalizePhone).filter(Boolean))];
 }
 
-async function contactFromPage(page: Page): Promise<{ email: string; phone: string }> {
-  const emails: string[] = [];
-  const phones: string[] = [];
+type PhoneCandidate = {
+  number: string;          // normalised digits, e.g. 919876543210
+  kind: "whatsapp" | "tel" | "text";
+  context: string;         // nearby label text, lower-case
+  onContactPage: boolean;
+  area: "header" | "footer" | "main";
+};
 
-  try {
-    const mailtos = await page.$$eval('a[href^="mailto:"]', links =>
-      links.map(a => (a as HTMLAnchorElement).href.replace("mailto:", "").split("?")[0])
-    ).catch(() => []);
-    emails.push(...mailtos.filter(isValidEmail));
-  } catch {}
+type PageScan = { emails: string[]; phones: PhoneCandidate[] };
 
-  try {
-    const tels = await page.$$eval('a[href^="tel:"]', links =>
-      links.map(a => (a as HTMLAnchorElement).href.replace("tel:", "").split("?")[0])
-    ).catch(() => []);
-    phones.push(...tels.map(normalizePhone).filter(Boolean));
-  } catch {}
+const FREE_DOMAINS = ["@gmail.", "@yahoo.", "@hotmail.", "@outlook.", "@live.", "@aol.", "@icloud."];
 
-  try {
-    const html = await page.content().catch(() => "");
-    const body = await page.evaluate(() => document.body?.innerText ?? "").catch(() => "");
-    emails.push(...extractEmailsFromText(html));
-    emails.push(...extractEmailsFromText(body));
-    phones.push(...extractPhonesFromText(body));
-  } catch {}
+function isTollFree(n: string): boolean {
+  const d = n.replace(/^91/, "");
+  return /^(1800|1860|1801)\d{6,7}$/.test(d) || /^(800|888|877|866|855|844|833)\d{7}$/.test(n.replace(/^1/, ""));
+}
 
-  // Prioritize business custom domain emails over generic gmail/yahoo fallbacks
-  const uniqueEmails = [...new Set(emails.filter(isValidEmail))];
-  const freeDomains = ["@gmail.", "@yahoo.", "@hotmail.", "@outlook.", "@live.", "@aol.", "@icloud."];
-  uniqueEmails.sort((a, b) => {
-    const isFreeA = freeDomains.some(fd => a.toLowerCase().includes(fd));
-    const isFreeB = freeDomains.some(fd => b.toLowerCase().includes(fd));
-    if (!isFreeA && isFreeB) return -1;
-    if (isFreeA && !isFreeB) return 1;
-    const prefA = /^(info|contact|hello|sales|support|admin|office|help|business)@/i.test(a) ? -1 : 1;
-    const prefB = /^(info|contact|hello|sales|support|admin|office|help|business)@/i.test(b) ? -1 : 1;
-    return prefA - prefB;
-  });
+/** Score one number. Higher = more likely the business's main contact number. */
+function scorePhone(c: PhoneCandidate, timesSeen: number): number {
+  let score = 0;
+  const ctx = c.context;
 
-  return {
-    email: uniqueEmails[0] ?? "",
-    phone: [...new Set(phones.map(normalizePhone).filter(Boolean))][0] ?? "",
+  // How it is shown
+  if (c.kind === "tel") score += 25;
+  else if (c.kind === "whatsapp") score += 20;
+  else score += 5;
+
+  // Where it is on the site: the contact page's main content is the best signal
+  if (c.onContactPage && c.area === "main") score += 40;
+  else if (c.onContactPage) score += 10;
+  if (c.area === "header") score -= 25;        // header/top-bar numbers are usually sales/call-to-action lines
+
+  // A little credit for appearing more than once (not too much: CTA buttons repeat a lot)
+  if (timesSeen > 1) score += Math.min(timesSeen - 1, 3) * 4;
+
+  // Labels next to the number
+  if (/(our|official)?\s*contact\s*(no|number|num|details|info|us)|phone\s*(no|number)?\s*:|mobile\s*(no|number)?\s*:|tel\s*:|ph\s*:|call us (at|on)|reach us|get in touch|office|address/.test(ctx)) score += 45;
+  if (/whats\s?app/.test(ctx)) score += 10;
+  if (/\b(helpline|emergency|24\s*[x\/*×]\s*7|enquir|inquir|booking)\b/.test(ctx)) score += 10;
+  if (/\bfax\b/.test(ctx)) score -= 200;
+  if (/toll[\s-]?free/.test(ctx)) score -= 120;
+  if (/\b(complaint|grievance|escalation|nodal|hr|careers?|jobs?|recruit|vendor|accounts?|billing|feedback|tips?)\b/.test(ctx)) score -= 40;
+
+  // Type of number
+  const local = c.number.startsWith("91") && c.number.length === 12 ? c.number.slice(2) : c.number;
+  if (isTollFree(c.number)) score -= 120;
+  else if (/^[6-9]\d{9}$/.test(local)) score += 20; // Indian mobile (call + WhatsApp)
+
+  return score;
+}
+
+/** Pick the main number from everything found on the site. */
+export function pickMainPhone(cands: PhoneCandidate[]): string {
+  if (!cands.length) return "";
+  const seen = new Map<string, number>();
+  for (const c of cands) seen.set(c.number, (seen.get(c.number) ?? 0) + 1);
+
+  const best = new Map<string, number>();
+  for (const c of cands) {
+    const sc = scorePhone(c, seen.get(c.number) ?? 1);
+    best.set(c.number, Math.max(best.get(c.number) ?? -Infinity, sc));
+  }
+  const ranked = [...best.entries()].sort((a, b) => b[1] - a[1]);
+  // Never return a toll-free number if any normal number exists
+  const nonToll = ranked.find(([n]) => !isTollFree(n));
+  return (nonToll ?? ranked[0])[0];
+}
+
+export const SCAN_PAGE_JS = `(() => {
+  var clip = function (t) { return (t || "").replace(/\\s+/g, " ").trim().slice(0, 200); };
+  var labelOf = function (a) {
+    var parts = [a.textContent, a.getAttribute("title"), a.getAttribute("aria-label")];
+    var img = a.querySelector("img[alt]"); if (img) parts.push(img.getAttribute("alt"));
+    var el = a.parentElement, i = 0;
+    while (el && i < 3) { parts.push((el.textContent || "").slice(0, 160)); el = el.parentElement; i++; }
+    return (parts.join(" ") || "").replace(/\s+/g, " ").trim().slice(0, 400);
   };
+  var inEdge = function (a) {
+    if (a.closest("header, nav, [class*='header' i], [class*='topbar' i], [class*='top-bar' i], [class*='navbar' i]")) return "header";
+    if (a.closest("footer, [class*='footer' i]")) return "footer";
+    return "";
+  };
+  var links = [];
+  document.querySelectorAll("a[href]").forEach(function (a) {
+    var href = a.getAttribute("href") || "";
+    if (/^tel:/i.test(href)) {
+      var shown = (a.textContent || "").replace(/[^\\d+]/g, ""); var val = decodeURIComponent(href.replace(/^tel:/i, "")); if (shown.replace(/\\D/g, "").length > val.replace(/\\D/g, "").length && shown.replace(/\\D/g, "").length <= 13) val = shown; links.push({ kind: "tel", value: val, ctx: labelOf(a), edge: inEdge(a) });
+    } else if (/wa\\.me\\/|api\\.whatsapp\\.com|whatsapp:\\/\\//i.test(href)) {
+      var m = href.match(/wa\\.me\\/\\+?(\\d{8,15})/i) || href.match(/phone=\\+?(\\d{8,15})/i);
+      if (m) links.push({ kind: "whatsapp", value: m[1], ctx: "whatsapp " + labelOf(a), edge: inEdge(a) });
+    }
+  });
+  var mailtos = Array.prototype.map.call(document.querySelectorAll('a[href^="mailto:"]'), function (a) {
+    return (a.getAttribute("href") || "").replace(/^mailto:/i, "").split("?")[0];
+  });
+  return {
+    links: links,
+    mailtos: mailtos,
+    body: document.body ? document.body.innerText : "",
+    html: document.documentElement ? document.documentElement.outerHTML : ""
+  };
+})()`;
+
+async function scanPage(page: Page, onContactPage: boolean): Promise<PageScan> {
+  // Passed as a string so dev tooling (tsx/esbuild) cannot inject helpers like __name() that do not exist in the page.
+  type Raw = { links: Array<{ kind: string; value: string; ctx: string; edge: string }>; mailtos: string[]; body: string; html: string };
+  const raw = await page.evaluate(SCAN_PAGE_JS).catch(() => null) as Raw | null
+    ?? { links: [], mailtos: [], body: "", html: "" };
+
+  const phones: PhoneCandidate[] = [];
+  for (const l of raw.links) {
+    const n = cleanPhone(l.kind === "whatsapp" && /^\d{10}$/.test(l.value) ? "+91" + l.value : (l.kind === "whatsapp" ? "+" + l.value : l.value));
+    if (n) phones.push({ number: n, kind: l.kind as PhoneCandidate["kind"], context: l.ctx.toLowerCase(), onContactPage, area: (l.edge || "main") as PhoneCandidate["area"] });
+  }
+  // Plain-text numbers, with ~60 characters of text around them as the label
+  const body = raw.body;
+  for (const m of body.matchAll(PHONE_RE)) {
+    const n = cleanPhone(m[0]);
+    if (!n) continue;
+    const i = m.index ?? 0;
+    const ctx = body.slice(Math.max(0, i - 60), i + m[0].length + 20).toLowerCase();
+    phones.push({ number: n, kind: "text", context: ctx, onContactPage, area: "main" });
+  }
+
+  const emails = [...raw.mailtos, ...extractEmailsFromText(raw.html), ...extractEmailsFromText(body)].filter(isValidEmail);
+  return { emails, phones };
+}
+
+function pickEmail(emails: string[], siteHost: string): string {
+  const unique = [...new Set(emails.map(e => e.toLowerCase().trim()).filter(isValidEmail))];
+  const score = (e: string) =>
+    (siteHost && e.endsWith("@" + siteHost) ? 1000 : 0) +
+    (!FREE_DOMAINS.some(fd => e.includes(fd)) ? 100 : 0) +
+    (/^(info|contact|hello|sales|support|admin|office|help|business|enquiry|care)@/.test(e) ? 10 : 0);
+  unique.sort((a, b) => score(b) - score(a));
+  return unique[0] ?? "";
 }
 
 async function scrapeWebsite(ctx: BrowserContext, url: string): Promise<{ email: string; phone: string }> {
   const page = await ctx.newPage();
   try {
     const base = new URL(url).origin;
+    const siteHost = new URL(url).hostname.replace(/^www\./i, "").toLowerCase();
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: ENRICH_TIMEOUT }).catch(() => {});
     await page.waitForTimeout(ENRICH_SETTLE);
 
-    let info = await contactFromPage(page);
-    if (info.email && info.phone) return info;
+    const scans: PageScan[] = [await scanPage(page, false)];
 
-    // Gather links from the homepage
-    const pageLinks = await page.$$eval("a[href]", (links) => links.map(a => (a as HTMLAnchorElement).href)).catch(() => []);
-    const uniqueSubLinks = [...new Set(pageLinks)].filter(link => {
+    // Always check the contact page(s): the main number is usually there.
+    const pageLinks = await page.$$eval("a[href]", links => links.map(a => (a as HTMLAnchorElement).href)).catch(() => [] as string[]);
+    const contactFirst = (u: string) => (/contact|reach|touch|connect/i.test(u) ? 0 : 1);
+    const subLinks = [...new Set(pageLinks)].filter(link => {
       try {
         const u = new URL(link);
-        if (u.origin !== base) return false;
-        const path = u.pathname.toLowerCase();
-        return SUBPAGE_TARGET_KEYWORDS.some(term => path.includes(term));
-      } catch {
-        return false;
-      }
-    });
+        return u.origin === base && SUBPAGE_TARGET_KEYWORDS.some(term => u.pathname.toLowerCase().includes(term));
+      } catch { return false; }
+    }).sort((a, b) => contactFirst(a) - contactFirst(b));
+    const targets = [...new Set([...subLinks, `${base}/contact`, `${base}/contact-us`])].filter(u => u !== url).slice(0, 2);
 
-    const fallbackPaths = [`${base}/contact`, `${base}/contact-us`, `${base}/about`, `${base}/about-us`];
-    const targetLinks = [...new Set([...uniqueSubLinks, ...fallbackPaths])].slice(0, 4);
-
-    // Parallel Sub-Page Crawler: Scan /contact, /about, /team in parallel Playwright tabs
-    const subPageResults = await Promise.all(
-      targetLinks.map(async subLink => {
-        if (subLink === url) return { email: "", phone: "" };
-        const subPage = await ctx.newPage().catch(() => null);
-        if (!subPage) return { email: "", phone: "" };
-        try {
-          await subPage.goto(subLink, { waitUntil: "domcontentloaded", timeout: 6000 }).catch(() => {});
-          await subPage.waitForTimeout(800);
-          return await contactFromPage(subPage);
-        } catch {
-          return { email: "", phone: "" };
-        } finally {
-          await subPage.close().catch(() => {});
-        }
-      })
-    );
-
-    for (const res of subPageResults) {
-      if (res.email && !info.email) info.email = res.email;
-      if (res.phone && !info.phone) info.phone = res.phone;
-      if (info.email && info.phone) break;
+    for (const sub of targets) {
+      try {
+        const resp = await page.goto(sub, { waitUntil: "domcontentloaded", timeout: 6000 });
+        if (resp && resp.status() >= 400) continue;
+        await page.waitForTimeout(600);
+        scans.push(await scanPage(page, /contact|reach|touch|connect/i.test(sub)));
+      } catch {}
     }
 
-    return info;
+    return {
+      email: pickEmail(scans.flatMap(s => s.emails), siteHost),
+      phone: pickMainPhone(scans.flatMap(s => s.phones)),
+    };
   } catch {
     return { email: "", phone: "" };
   } finally {
@@ -167,6 +247,13 @@ export async function enrichRows(
   const results: LeadRecord[] = [...rows];
   let enrichedCount = results.slice(0, startIndex).filter(r => r.email).length;
 
+  // Skip images, fonts, video and CSS: we only need text and links.
+  await ctx.route("**/*", route => {
+    const t = route.request().resourceType();
+    if (t === "image" || t === "media" || t === "font" || t === "stylesheet") return route.abort().catch(() => {});
+    return route.continue().catch(() => {});
+  }).catch(() => {});
+
   const abortWatcher = setInterval(() => {
     if (isCancelled?.() || isPaused?.() || isSkipRequested?.()) {
       ctx.close().catch(() => {});
@@ -174,7 +261,7 @@ export async function enrichRows(
   }, 500);
 
   try {
-    const concurrency = 5;
+    const concurrency = 2;
     for (let i = startIndex; i < rows.length; i += concurrency) {
       if (isCancelled?.()) throw new Error("CANCELLED");
       if (isPaused?.()) throw new Error("PAUSED");

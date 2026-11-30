@@ -50,3 +50,15 @@ export async function markRowsSeen(rows: LeadRecord[]) {
 
 export async function getSeenCount() { await load(); return seenUrls.size; }
 export async function clearSeen() { seenUrls = new Set(); loaded = true; await save(); }
+
+/** Remove only these rows from the dedup list (used to "clear dedup" for one job). */
+export async function unmarkRowsSeen(rows: LeadRecord[]): Promise<number> {
+  await load();
+  let removed = 0;
+  for (const r of rows) {
+    const key = getLeadKey(r);
+    if (key && seenUrls.delete(key)) removed++;
+  }
+  await save();
+  return removed;
+}

@@ -1,0 +1,3 @@
+{$DOMAIN} {
+	reverse_proxy scraper:3030
+}

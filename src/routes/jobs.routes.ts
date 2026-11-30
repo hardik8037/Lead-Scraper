@@ -9,6 +9,8 @@ import { clearAllJobStates } from "../storage/jobPersist";
 import { toCampaignRequest, requestSearchCount } from "../modules/campaigns/campaignInputs";
 import { createJob, runJob } from "../modules/jobs/job.service";
 import { toListItem } from "../modules/jobs/job.presenter";
+import { clearJobDedup, getReEnrichStatus, startReEnrich, getLinkedInTargets, saveLinkedInPhone } from "../modules/jobs/jobTools";
+import { extractPhoneFromText } from "../scraper/linkedinScraper";
 
 export function registerJobRoutes(app: Express): void {
   app.get("/api/jobs", requireAuthOrApiKey, (req, res) => {
@@ -192,5 +194,53 @@ export function registerJobRoutes(app: Express): void {
       return;
     }
     res.json({ ok: true });
+  });
+
+  // Clear dedup entries for this job only, so its leads can be scraped again.
+  app.delete("/api/jobs/:id/dedup", requireAuthOrApiKey, async (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) { res.status(404).json({ error: "Not found." }); return; }
+    try {
+      const removed = await clearJobDedup(job);
+      res.json({ ok: true, removed });
+    } catch {
+      res.status(500).json({ error: "Failed to clear dedup for this job." });
+    }
+  });
+
+  // Re-check websites of an existing job's leads for missing phones and emails (no new Maps scraping).
+  app.post("/api/jobs/:id/re-enrich", requireAuthOrApiKey, (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) { res.status(404).json({ error: "Not found." }); return; }
+    try {
+      res.json(startReEnrich(job.id));
+    } catch (e) {
+      res.status(400).json({ error: e instanceof Error ? e.message : "Failed." });
+    }
+  });
+
+  app.get("/api/jobs/:id/re-enrich", requireAuthOrApiKey, (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) { res.status(404).json({ error: "Not found." }); return; }
+    res.json(getReEnrichStatus(job.id));
+  });
+
+  // LinkedIn leads of a job, for the extension to read the Phone field in the user's logged-in Chrome.
+  app.get("/api/jobs/:id/linkedin-targets", requireAuthOrApiKey, (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) { res.status(404).json({ error: "Not found." }); return; }
+    res.json({ targets: getLinkedInTargets(job) });
+  });
+
+  app.post("/api/jobs/:id/linkedin-phone", requireAuthOrApiKey, async (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) { res.status(404).json({ error: "Not found." }); return; }
+    const { index, url, phone } = req.body || {};
+    if (typeof index !== "number" || typeof url !== "string") { res.status(400).json({ error: "index and url required." }); return; }
+    try {
+      res.json(await saveLinkedInPhone(job.id, index, url, String(phone || ""), extractPhoneFromText));
+    } catch (e) {
+      res.status(400).json({ error: e instanceof Error ? e.message : "Failed." });
+    }
   });
 }

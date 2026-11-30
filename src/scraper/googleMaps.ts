@@ -283,16 +283,28 @@ async function extractDetails(page: Page, url: string, city: string, options: Se
   if (!name)                            name     = title;
   if (!category && title.includes("·")) category = nw(title.split("·").slice(1).join("·"));
 
-  const ratingLabel =
-    nw((await page.$eval('[aria-label*="stars"]', el => el.getAttribute("aria-label") ?? "").catch(() => "")) ?? "") ||
-    nw((await page.$eval('div.F7nice span[aria-hidden="true"]', el => el.textContent ?? "").catch(() => "")) ?? "");
+  // Try several places Google shows the rating; keep the first value that is a real 1.0–5.0 rating.
+  // String script: tsx/esbuild cannot inject __name() helpers into it (they don't exist inside the page).
+  const ratingCandidates = ((await page.evaluate(`(() => {
+    var out = [];
+    var push = function (v) { if (v) out.push(v); };
+    document.querySelectorAll('div.F7nice span[aria-hidden="true"]').forEach(function (e) { push(e.textContent); });
+    document.querySelectorAll('span[role="img"][aria-label*="star" i], [aria-label*="stars" i]').forEach(function (e) { push(e.getAttribute("aria-label")); });
+    document.querySelectorAll("span.ceNzKf, div.fontDisplayLarge").forEach(function (e) { push(e.getAttribute("aria-label") || e.textContent); });
+    return out.slice(0, 15);
+  })()`).catch(() => [])) as string[]) || [];
+  const ratingLabel = ratingCandidates
+    .map(v => (v.replace(",", ".").match(/\b([1-5](?:[.,]\d)?)\b/) || [])[1] || "")
+    .find(v => v && Number(v) >= 1 && Number(v) <= 5) || "";
 
   const reviewsLabel =
     nw((await page.$eval('[aria-label*="reviews"]', el => el.getAttribute("aria-label") ?? "").catch(() => "")) ?? "") ||
     nw((await page.$eval('button[jsaction*="pane.reviewChart.moreReviews"]', el => el.textContent ?? "").catch(() => "")) ?? "");
 
   const htmlContent = await page.content().catch(() => "");
-  const mapsEmail = (htmlContent.match(/[\w.+\-]+@[\w\-]+\.[\w.]{2,}/g) || []).find(e => !["noreply", "wixpress", "sentry", "google", "example", "schema.org"].some(bad => e.toLowerCase().includes(bad))) || "";
+  const mapsEmail = (htmlContent.match(/[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)*\.[a-zA-Z]{2,10}\b/g) || [])
+    .filter(e => !/\.(png|jpe?g|gif|webp|svg|css|js)$/i.test(e))
+    .find(e => !["noreply", "wixpress", "sentry", "google", "gstatic", "example", "schema.org"].some(bad => e.toLowerCase().includes(bad))) || "";
 
   const rawPhone = nw(await dataItem(page, "phone"));
   const cleanPhone = formatPhoneNumber(rawPhone);

@@ -2,6 +2,7 @@ import { api, login, register, logout, getCurrentUser, getSavedAuth } from "./ap
 import { setLocal } from "../shared/storage.js";
 import { injectIcons } from "../shared/icons.js";
 import { initTheme, bindThemeButtons } from "../shared/theme.js";
+import { runLinkedInPhones } from "./linkedinPhones.js";
 
 /* ─── State ─────────────────────────────────────────────────────────────── */
 const state = {
@@ -805,6 +806,11 @@ function renderJobsList() {
             ${hasFullCsv ? `<button class="btn btn-secondary btn-sm" data-job-download-full="${esc(job.id)}" title="Download full data (keeps duplicates)">Download (Full Data)</button>` : ""}
           ` : ""}
           ${job.status === "completed" ? `<button class="btn btn-ghost btn-sm" data-rerun="${esc(job.id)}">Re-run</button>` : ""}
+          ${hasCsv && !["running", "queued"].includes(job.status) ? `
+            <button class="btn btn-ghost btn-sm" data-re-enrich="${esc(job.id)}" title="Visit websites again to fill missing phones and emails">Re-enrich 🔄</button>
+            <button class="btn btn-ghost btn-sm" data-li-phones="${esc(job.id)}" title="Open each LinkedIn lead's About page in your logged-in Chrome (one at a time) and use its Phone field as the main phone">LinkedIn Phones 📞</button>
+            <button class="btn btn-ghost btn-sm" data-clear-job-dedup="${esc(job.id)}" title="Forget this job's leads so they can be scraped again">Clear Dedup 🧹</button>
+          ` : ""}
         </div>
       </article>
     `;
@@ -1553,8 +1559,55 @@ async function handleJobAction(e) {
   const dlBtn = e.target.closest("[data-job-download]");
   const dlFullBtn = e.target.closest("[data-job-download-full]");
   const rerunBtn = e.target.closest("[data-rerun]");
+  const reEnrichBtn = e.target.closest("[data-re-enrich]");
+  const clearJobDedupBtn = e.target.closest("[data-clear-job-dedup]");
+  const liPhonesBtn = e.target.closest("[data-li-phones]");
 
   try {
+    if (liPhonesBtn) {
+      const id = liPhonesBtn.dataset.liPhones;
+      if (!liPhonesBtn.textContent.includes("stop") && !(await uiConfirm("Open each LinkedIn lead's About page in this Chrome (in the background, one every 8-15 seconds, max 60 a day) and use its Phone field as the main phone? You must be logged in to LinkedIn here. These are automated visits on your account."))) return;
+      await runLinkedInPhones(id, liPhonesBtn, { api, showToast, addActivity });
+      await loadJobs().catch(() => {});
+      return;
+    }
+    if (clearJobDedupBtn) {
+      const id = clearJobDedupBtn.dataset.clearJobDedup;
+      if (!(await uiConfirm("Clear dedup entries for this job only? Its leads can then be scraped and exported again. Other jobs are not affected."))) return;
+      const r = await api.clearJobDedup(id);
+      await refreshDedupStats().catch(() => {});
+      showToast(`Removed ${r?.removed ?? 0} dedup entries for this job.`);
+      addActivity(`Cleared ${r?.removed ?? 0} dedup entries for one job.`, "warning");
+      return;
+    }
+    if (reEnrichBtn) {
+      const id = reEnrichBtn.dataset.reEnrich;
+      if (!(await uiConfirm("Re-check websites of this job's leads for missing phone numbers and emails? No new Google Maps scraping is done."))) return;
+      const start = await api.startReEnrich(id);
+      if (start.state === "done" && start.total === 0) { showToast("Nothing to re-enrich: every lead with a website already has a phone and email."); return; }
+      reEnrichBtn.disabled = true;
+      showToast(`Re-enriching ${start.total} leads...`);
+      addActivity(`Re-enrich started for ${start.total} leads.`, "info");
+      const timer = setInterval(async () => {
+        try {
+          const st = await api.getReEnrich(id);
+          reEnrichBtn.textContent = `Re-enriching ${st.done}/${st.total}`;
+          if (st.state === "done" || st.state === "failed") {
+            clearInterval(timer);
+            reEnrichBtn.disabled = false;
+            reEnrichBtn.textContent = "Re-enrich 🔄";
+            if (st.state === "done") {
+              showToast(`Re-enrich done: +${st.phonesAdded} phones, +${st.emailsAdded} emails.`);
+              addActivity(`Re-enrich done: +${st.phonesAdded} phones, +${st.emailsAdded} emails.`, "success");
+            } else {
+              showToast(`Re-enrich failed: ${st.error || "unknown error"}`);
+            }
+            await loadJobs();
+          }
+        } catch { /* keep polling */ }
+      }, 3000);
+      return;
+    }
     if (detailsBtn) {
       await showJobDetailsModal(detailsBtn.dataset.showJobDetails);
       return;

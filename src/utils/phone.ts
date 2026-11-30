@@ -44,3 +44,31 @@ export function formatPhoneNumber(v: string, countryIso?: string): string {
 
   return digits;
 }
+
+/**
+ * Strict check on a number already normalised by formatPhoneNumber().
+ * Rejects dates, IDs, GST/pin-code runs, repeated or sequential digits.
+ */
+export function isValidPhone(digits: string, countryIso: string = "IN"): boolean {
+  if (!digits) return false;
+  const d = digits.replace(/\D/g, "");
+  const core = d.length === 12 && d.startsWith("91") ? d.slice(2) : d;
+  if (/^(\d)\1+$/.test(core) || /(\d)\1{6,}/.test(core)) return false;                       // 9999999999
+  if (/0123456789|1234567890|9876543210/.test(core)) return false; // sequences
+  if (/^(19|20)\d{2}(0[1-9]|1[0-2])/.test(core)) return false;     // dates like 20251127...
+  const iso = (countryIso || "IN").toUpperCase();
+  if (iso === "IN") {
+    if (/^1800\d{6,7}$/.test(d) || /^911800\d{6,7}$/.test(d)) return true; // toll-free
+    if (!/^91\d{10}$/.test(d)) return false;
+    const local = d.slice(2);
+    if (/^[6-9]\d{9}$/.test(local)) return true;  // mobile
+    return /^[1-8]\d{9}$/.test(local);            // landline with STD code
+  }
+  return d.length >= 8 && d.length <= 15;
+}
+
+/** Normalise + validate. Returns "" when the text is not a believable phone number. */
+export function cleanPhone(raw: string, countryIso?: string): string {
+  const f = formatPhoneNumber(raw, countryIso);
+  return isValidPhone(f, countryIso || "IN") ? f : "";
+}

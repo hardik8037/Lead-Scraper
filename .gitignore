@@ -5,3 +5,4 @@ storage/exports/*
 !storage/exports/.gitkeep
 storage/*.db
 storage/*.db-*
+storage/linkedin-usage.json

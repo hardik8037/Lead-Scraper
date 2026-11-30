@@ -334,7 +334,16 @@ async function runCampaignSearches(
         }
       }
 
-      const filtered = resultRows.filter(row => isKeywordAccurate(row, search.category));
+      // Drop leads already collected by an earlier search in this job (e.g. Delhi and Central Delhi return the same LinkedIn companies).
+      const leadKey = (r: LeadRecord) => (r.sourceUrl || r.mapsUrl || "").toLowerCase().replace(/^https?:\/\/[a-z]{2,3}\.linkedin\.com/, "https://www.linkedin.com").replace(/\/+$/, "") || `${r.name}|${r.address}`.toLowerCase();
+      const seenKeys = new Set(rows.map(leadKey));
+      const filtered = resultRows.filter(row => {
+        if (!isKeywordAccurate(row, search.category, search.city)) return false;
+        const k = leadKey(row);
+        if (seenKeys.has(k)) return false;
+        seenKeys.add(k);
+        return true;
+      });
       rows.push(...filtered);
       if (hadError && filtered.length === 0) {
         failed += 1;
@@ -513,7 +522,7 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
           finalRows = await enrichRows(
             enrichCtx,
             rows,
-            { enableEmail: true, enablePhone: false },
+            { enableEmail: true, enablePhone: true },
             (done, total, enriched) => {
               enrichedCount = enriched;
               updateJob(jobId, {

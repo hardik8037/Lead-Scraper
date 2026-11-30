@@ -67,6 +67,10 @@ export type LeadRecord = {
   sourceUrl?: string;
   city: string;
   source: string;
+  industry?: string;
+  companySize?: string;
+  linkedinPhone?: string;
+  about?: string;
   scrapedAt: string;
 };
 

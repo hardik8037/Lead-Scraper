@@ -1,0 +1,7 @@
+node_modules
+dist
+extension
+storage
+.git
+.env
+*.db*

@@ -1,8 +1,9 @@
 import { chromium, Browser, BrowserContext, Page } from "playwright";
 import { browserPool, IBrowserWorker, metricsCollector, ErrorCategory } from "../browser";
 import { LeadRecord, SearchRequest, SearchRunProgress } from "../types";
-import { formatPhoneNumber } from "../utils/phone";
+import { formatPhoneNumber, cleanPhone } from "../utils/phone";
 import { SearchOptions } from "./googleMaps";
+import { discoverLinkedInCompanies } from "./linkedinScraper";
 
 export type SourceType = "google_maps" | "yellowpages" | "yelp" | "clutch" | "justdial" | "custom" | "all";
 
@@ -70,18 +71,17 @@ function cleanBusinessName(rawTitle: string): string {
 
 function extractPhone(text: string, countryIso?: string): string {
   if (!text) return "";
-  const match = text.match(/(?:\+?\d{1,3}[\s-]?)?(?:\(?\d{2,5}\)?[\s-]?)?\d{3,5}[\s-]?\d{4,5}/);
-  if (!match) return "";
-  const digits = match[0].replace(/\D/g, "");
-  if (digits.length < 10 || digits.length > 15 || digits.startsWith("2024") || digits.startsWith("2025") || digits.startsWith("2026") || digits.startsWith("00000")) {
-    return "";
+  const matches = text.match(/(?:\+?\d{1,3}[\s-]?)?(?:\(?\d{2,5}\)?[\s-]?)?\d{3,5}[\s-]?\d{4,5}/g) || [];
+  for (const m of matches) {
+    const p = cleanPhone(m, countryIso);
+    if (p) return p;
   }
-  return formatPhoneNumber(match[0]);
+  return "";
 }
 
 function extractEmail(text: string, websiteUrl?: string): string {
   if (!text) return "";
-  const matches = text.match(/[\w.+\-]+@[\w\-]+\.[a-zA-Z]{2,}/gi);
+  const matches = (text.match(/[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)*\.[a-zA-Z]{2,10}\b/gi) || []).filter(e => !/\.(png|jpe?g|gif|webp|svg|css|js)$/i.test(e));
   if (!matches || matches.length === 0) return "";
   
   const badEmails = [
@@ -146,7 +146,7 @@ export function isOfficialBusinessWebsite(url: string): boolean {
     // 4. Lead Scraper & Email Aggregators
     "hunter.io", "skrapp.io", "contactout.com", "apollo.io", "rocketreach.", "zoominfo.", "lusha.com", "seamless.ai", "snov.io", "anymailfinder", "voila-norbert", "findthatlead.", "email-format.com", "leadiq.com", "clearbit.com", "signalhire.com", "getprospect.com", "cognism.com", "kaspr.io", "uplead.com", "adapt.io", "leadfuze.com", "slintel.com", "salesql.com", "gem.com", "email-finder.", "bracket.email",
     // 5. Agency Review, Directory & Ranking Platforms
-    "designrush.com", "clutch.co", "goodfirms.co", "techbehemoths.com", "sortlist.com", "bark.com", "topdevelopers.co", "wadline.com", "agencyvista.com", "upcity.com", "softwareworld.co", "g2.com", "capterra.com", "trustpilot.com", "sitejabber.com", "mouthshut.com", "justdial.", "sulekha.", "indiamart.", "tradeindia.", "yelp.", "tripadvisor.", "yellowpages.", "yell.", "exportersindia.", "asklaila.", "superpages.", "manta.", "cylex.", "hotfrog.", "urbancompany.", "trustradius.", "getapp.", "crozdesk.",
+    "designrush.com", "clutch.co", "goodfirms.co", "techbehemoths.com", "sortlist.com", "bark.com", "topdevelopers.co", "wadline.com", "agencyvista.com", "upcity.com", "softwareworld.co", "g2.com", "capterra.com", "trustpilot.com", "sitejabber.com", "mouthshut.com", "justdial.", "sulekha.", "buzinessglobe.", "businessglobe.", "indiacom.", "nearbuy.", "magicpin.", "quikr.", "olx.", "storeboard.", "brownbook.", "tuugo.", "cybo.", "hotfrog.", "fyple.", "yellowpages.", "listing", "directory", "indiamart.", "tradeindia.", "yelp.", "tripadvisor.", "yellowpages.", "yell.", "exportersindia.", "asklaila.", "superpages.", "manta.", "cylex.", "hotfrog.", "urbancompany.", "trustradius.", "getapp.", "crozdesk.",
     // 6. Job Portals & Company Registries
     "glassdoor.", "ambitionbox.", "naukri.", "indeed.", "monster.", "timesjobs.", "linkedin.", "zaubacorp.", "tofler.in", "instamart.", "companycheck.", "opencorporates.", "crunchbase.", "pitchbook.", "dnb.com", "bloomberg.", "forbes.",
     // 7. Freelance, E-commerce Platforms & Partner Directories
@@ -197,13 +197,48 @@ function selectBestOfficialWebsite(hrefs: string[], businessName: string): strin
   return bestUrl || "";
 }
 
+const ENGINE_DOMAINS: Record<string, string[]> = {
+  yellowpages: ["indiamart.com", "tradeindia.com", "exportersindia.com", "yellowpages.", "yell.com"],
+  yelp: ["yelp.", "tripadvisor."],
+  clutch: ["clutch.co", "goodfirms.co", "linkedin.com/company", "zaubacorp.com"],
+  justdial: ["justdial.com", "sulekha.com", "indiamart.com"],
+};
+
+// Yahoo and Bing wrap result links in redirects; return the real target URL.
+function unwrapSearchUrl(url: string): string {
+  if (!url) return url;
+  try {
+    const yahoo = url.match(/\/RU=([^/]+)\//);
+    if (/yahoo\./i.test(url) && yahoo) return decodeURIComponent(yahoo[1]);
+    if (/bing\.com\/ck\//i.test(url)) {
+      const u = new URL(url).searchParams.get("u") || "";
+      if (u.startsWith("a1")) {
+        const decoded = Buffer.from(u.slice(2).replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+        if (decoded.startsWith("http")) return decoded;
+      }
+    }
+  } catch { /* keep original */ }
+  return url;
+}
+
 function isValidProfileUrl(url: string, engine: SourceType): boolean {
   if (!url || !url.startsWith("http")) return false;
   const lurl = url.toLowerCase();
-  if (lurl.includes("/search") || lurl.includes("/find") || lurl.includes("/login") || lurl.includes("/account") || lurl.includes("google.com/search") || lurl.includes("bing.com/search") || lurl.includes("yahoo.com/search") || lurl.includes("duckduckgo.com") || lurl.includes("ecosia.org/search") || lurl.includes("youtube.com") || lurl.includes("youtu.be") || lurl.includes("adobe.com") || lurl.includes("metamask.io") || lurl.includes("instagram.com/explore")) {
-    return false;
-  }
+  if (/\/search|\/find|\/login|\/account|google\.|bing\.|yahoo\.|duckduckgo|ecosia\.|youtube|youtu\.be|instagram\.com\/explore/.test(lurl)) return false;
+  const allowed = ENGINE_DOMAINS[engine];
+  if (allowed && !allowed.some(d => lurl.includes(d))) return false; // drops Wikipedia, IMDb, OTT, news, blogs
   return true;
+}
+
+// Search-result titles that describe a list of businesses, not one business.
+function isListingTitle(title: string, keyword: string, city: string): boolean {
+  const t = title.toLowerCase();
+  if (/\b(in|near|around)\s+(me|[a-z ]*\b(india|delhi|mumbai|surat|ahmedabad|bangalore|bengaluru|pune|chennai|hyderabad|kolkata|ncr)\b)/.test(t) && !/pvt|ltd|llp|\binc\b/.test(t)) return true;
+  if (city && t.includes(` in ${city.toLowerCase()}`)) return true;
+  if (/\b\d+\+?\s+(results|listings|companies|businesses|dealers|providers)\b/.test(t)) return true;
+  const kw = keyword.toLowerCase().replace(/24\s*[\/x*]\s*7/g, "").trim();
+  if (kw && t.replace(/24\s*[\/x*]\s*7/g, "").trim().startsWith(kw)) return true; // title is just the keyword
+  return false;
 }
 
 function getSearchableBrandName(name: string): string {
@@ -242,30 +277,14 @@ async function deepEnrichLeadContact(ctx: BrowserContext, lead: LeadRecord): Pro
       ];
 
       for (const sUrl of searchUrls) {
-        if ((foundPhone && foundEmail) || foundWebsite) break;
+        if (foundWebsite) break;
     try {
       await gotoWithTelemetry(page, sUrl, 8000);
       await page.waitForTimeout(800);
 
       const pageText = await page.evaluate(() => document.body?.innerText || "").catch(() => "");
-      if (!foundPhone) {
-        const phoneMatches = pageText.match(/(?:\+?\d{1,3}[\s-]?)?(?:\(?\d{2,5}\)?[\s-]?)?\d{3,5}[\s-]?\d{4,5}/g);
-        if (phoneMatches) {
-          for (const match of phoneMatches) {
-            const digits = match.replace(/\D/g, "");
-            if (digits.length >= 10 && digits.length <= 15 && !digits.startsWith("2024") && !digits.startsWith("2025") && !digits.startsWith("2026") && !digits.startsWith("00000")) {
-              foundPhone = formatPhoneNumber(match.trim());
-              break;
-            }
-          }
-        }
-      }
-
-      if (!foundEmail) {
-        const em = extractEmail(pageText);
-        if (em) foundEmail = em;
-      }
-
+      // Phone/email on a search results page usually belong to ads or other businesses: only find the website here.
+      void pageText;
       if (!foundWebsite) {
         const hrefs = await page.$$eval(
           "h2 a[href^='http'], h3 a[href^='http'], div[class*='result'] a[href^='http'], div[class*='algo'] a[href^='http'], div[class*='title'] a[href^='http'], li a[href^='http'], .algo a[href^='http'], .b_algo a[href^='http']",
@@ -292,16 +311,14 @@ async function deepEnrichLeadContact(ctx: BrowserContext, lead: LeadRecord): Pro
       if (!foundPhone) {
         const telHref = await page.$eval("a[href^='tel:']", (el: Element) => (el as HTMLAnchorElement).href).catch(() => "");
         if (telHref) {
-          foundPhone = formatPhoneNumber(telHref.replace(/^tel:\s*/i, ""));
+          foundPhone = cleanPhone(telHref.replace(/^tel:\s*/i, "")) || foundPhone;
         } else {
           const phoneMatches = siteText.match(/(?:\+?\d{1,3}[\s-]?)?(?:\(?\d{2,5}\)?[\s-]?)?\d{3,5}[\s-]?\d{4,5}/g);
           if (phoneMatches) {
             for (const match of phoneMatches) {
               const digits = match.replace(/\D/g, "");
-              if (digits.length >= 10 && digits.length <= 15 && !digits.startsWith("2024") && !digits.startsWith("2025") && !digits.startsWith("2026")) {
-                foundPhone = formatPhoneNumber(match.trim());
-                break;
-              }
+              const ok = cleanPhone(match.trim());
+              if (ok) { foundPhone = ok; break; }
             }
           }
         }
@@ -333,16 +350,14 @@ async function deepEnrichLeadContact(ctx: BrowserContext, lead: LeadRecord): Pro
           if (!foundPhone) {
             const telHref2 = await page.$eval("a[href^='tel:']", (el: Element) => (el as HTMLAnchorElement).href).catch(() => "");
             if (telHref2) {
-              foundPhone = formatPhoneNumber(telHref2.replace(/^tel:\s*/i, ""));
+              foundPhone = cleanPhone(telHref2.replace(/^tel:\s*/i, "")) || foundPhone;
             } else {
               const matches2 = contactText.match(/(?:\+?\d{1,3}[\s-]?)?(?:\(?\d{2,5}\)?[\s-]?)?\d{3,5}[\s-]?\d{4,5}/g);
               if (matches2) {
                 for (const match of matches2) {
                   const digits = match.replace(/\D/g, "");
-                  if (digits.length >= 10 && digits.length <= 15 && !digits.startsWith("2024") && !digits.startsWith("2025") && !digits.startsWith("2026")) {
-                    foundPhone = formatPhoneNumber(match.trim());
-                    break;
-                  }
+                  const ok = cleanPhone(match.trim());
+                  if (ok) { foundPhone = ok; break; }
                 }
               }
             }
@@ -371,11 +386,14 @@ async function deepEnrichLeadContact(ctx: BrowserContext, lead: LeadRecord): Pro
     await page.close().catch(() => {});
   }
 
+  // A number from the LinkedIn About/Phone field has priority over website numbers.
+  const linkedinPhone = lead.source === "LinkedIn" ? (lead.phone || "") : "";
   return {
     ...lead,
-    phone: foundPhone || lead.phone || "",
-    mapsPhone: foundPhone || lead.mapsPhone || "",
-    websitePhone: foundPhone || lead.websitePhone || "",
+    // Toll-free numbers are never the main contact: leave empty so the website enricher picks the main number.
+    phone: linkedinPhone || (/^(91)?(1800|1860)\d{6,7}$/.test(foundPhone) ? "" : foundPhone) || lead.phone || "",
+    mapsPhone: linkedinPhone ? (lead.mapsPhone || "") : (foundPhone || lead.mapsPhone || ""),
+    websitePhone: (foundPhone !== linkedinPhone ? foundPhone : "") || lead.websitePhone || "",
     website: foundWebsite,
     email: foundEmail || lead.email || ""
   };
@@ -392,39 +410,30 @@ async function scrapeWebIndexDiscovery(
 ): Promise<LeadRecord[]> {
   const discovered: LeadRecord[] = [];
   const queries: string[] = [];
-  const cat = request.category.trim();
+  const cat = request.category
+    .replace(/24\s*[\/x*]\s*7/gi, " ")
+    .replace(/\b(best|top|services?|near me|company|companies|agency|agencies)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim() || request.category.trim();
   const city = request.city.trim();
 
   if (engine === "yellowpages") {
-    queries.push(`${cat} in ${city} site:indiamart.com`);
-    queries.push(`${cat} suppliers manufacturers in ${city} site:indiamart.com`);
-    queries.push(`${cat} in ${city} site:tradeindia.com`);
-    queries.push(`${cat} manufacturers wholesale dealers in ${city} site:exportersindia.com`);
-    queries.push(`${cat} companies businesses in ${city} yellow pages directory`);
-    queries.push(`${cat} suppliers agency near ${city} contact phone email`);
-    queries.push(`${cat} verified business listings ${city}`);
+    queries.push(`${cat} ${city} site:indiamart.com`);
+    queries.push(`${cat} ${city} site:tradeindia.com`);
   } else if (engine === "yelp") {
-    queries.push(`${cat} in ${city} site:yelp.com`);
-    queries.push(`${cat} businesses in ${city} yelp reviews`);
-    queries.push(`${cat} in ${city} site:tripadvisor.com`);
-    queries.push(`${cat} top rated services in ${city} trustpilot reviews`);
-    queries.push(`best customer reviewed ${cat} companies near ${city}`);
-    queries.push(`${cat} local business ratings and contact ${city}`);
+    queries.push(`${cat} ${city} site:yelp.com`);
+    queries.push(`${cat} ${city} site:tripadvisor.com`);
   } else if (engine === "clutch") {
-    queries.push(`${cat} company in ${city} site:clutch.co`);
-    queries.push(`${cat} development agency in ${city} site:goodfirms.co`);
-    queries.push(`${cat} services company near ${city} site:linkedin.com/company`);
-    queries.push(`${cat} professionals business in ${city} site:zaubacorp.com`);
-    queries.push(`${cat} consulting firms in ${city} corporate website contact`);
-    queries.push(`leading ${cat} service providers in ${city} email phone number`);
+    // Clutch/GoodFirms only list B2B agencies; for local services, search LinkedIn company pages only.
+    const isB2B = /software|\bit\b|web|app|digital|marketing|seo|design|develop|agency|consult|tech|cloud|data|ai\b|advertis|branding|media|saas|ecommerce|e-commerce|staffing|recruit|outsourc|bpo|accounting|legal|law firm/i.test(request.category);
+    if (isB2B) {
+      queries.push(`${cat} ${city} site:clutch.co`);
+      queries.push(`${cat} ${city} site:goodfirms.co`);
+    }
+    // LinkedIn is handled by discoverLinkedInCompanies (linkedinScraper.ts).
   } else if (engine === "justdial") {
-    queries.push(`${cat} in ${city} site:sulekha.com`);
-    queries.push(`${cat} best services near ${city} site:sulekha.com`);
-    queries.push(`${cat} in ${city} site:justdial.com`);
-    queries.push(`${cat} service providers in ${city} site:justdial.com`);
-    queries.push(`${cat} near me ${city} site:indiamart.com`);
-    queries.push(`${cat} verified businesses near ${city} contact number address`);
-    queries.push(`top rated ${cat} professionals and consultants ${city}`);
+    queries.push(`${cat} ${city} site:justdial.com`);
+    queries.push(`${cat} ${city} site:sulekha.com`);
   }
 
   for (const query of queries) {
@@ -467,16 +476,23 @@ async function scrapeWebIndexDiscovery(
             })
         ).catch(() => []);
 
-        if (items.length === 0) continue;
+        if (items.length === 0) {
+          const bodyText = (await page.textContent("body").catch(() => "")) || "";
+          const blocked = /captcha|unusual traffic|are you a robot|verify you are human|access denied/i.test(bodyText);
+          console.warn(`[directory:${engine}] ${blocked ? "BLOCKED" : "no results"} on ${new URL(sUrl).hostname} for "${query}" (page ${pageNum + 1})`);
+          continue;
+        }
 
         for (const item of items) {
+          item.url = unwrapSearchUrl(item.url);
           if (!item.url || !isValidProfileUrl(item.url, engine)) continue;
+          if (isListingTitle(item.title, request.category, request.city)) continue;
           const cleanName = cleanBusinessName(item.title);
           if (!cleanName || cleanName.length < 3 || existingNames.has(cleanName.toLowerCase())) continue;
 
           existingNames.add(cleanName.toLowerCase());
-          const phone = extractPhone(item.snippet);
-          const email = extractEmail(item.snippet);
+          const phone = "";
+          const email = "";
 
           let contactTitle = "Business Owner";
           let sourceName = sourceDisplayName;
@@ -495,7 +511,7 @@ async function scrapeWebIndexDiscovery(
           discovered.push({
             name: cleanName,
             category: request.category,
-            address: request.city,
+            address: "",
             phone: phone || "",
             mapsPhone: phone || "",
             websitePhone: "",
@@ -503,8 +519,8 @@ async function scrapeWebIndexDiscovery(
             email: email || "",
             contactName: "",
             contactTitle,
-            rating: "4.7",
-            reviews: "20",
+            rating: "",
+            reviews: "",
             mapsUrl: item.url,
             sourceUrl: item.url,
             city: request.city,
@@ -626,16 +642,16 @@ export async function searchDirectorySource(
             engineLeads.push({
               name: cleanName,
               category: request.category,
-              address: item.address || request.city,
-              phone: formatPhoneNumber(item.phone),
-              mapsPhone: formatPhoneNumber(item.phone),
+              address: item.address || "",
+              phone: extractPhone(item.phone),
+              mapsPhone: extractPhone(item.phone),
               websitePhone: "",
               website: item.website,
               email: "",
               contactName: "",
               contactTitle: "Business Owner",
-              rating: "4.5",
-              reviews: "14",
+              rating: "",
+              reviews: "",
               mapsUrl: profileUrl,
               sourceUrl: profileUrl,
               city: request.city,
@@ -664,7 +680,7 @@ export async function searchDirectorySource(
             engineLeads.push({
               name: cleanName,
               category: request.category,
-              address: request.city,
+              address: "",
               phone: extractPhone(item.phone),
               mapsPhone: extractPhone(item.phone),
               websitePhone: "",
@@ -672,8 +688,8 @@ export async function searchDirectorySource(
               email: "",
               contactName: "",
               contactTitle: "Business Profile",
-              rating: "4.6",
-              reviews: "18",
+              rating: "",
+              reviews: "",
               mapsUrl: item.sourceUrl,
               sourceUrl: item.sourceUrl,
               city: request.city,
@@ -682,6 +698,30 @@ export async function searchDirectorySource(
             });
           }
         } else if (currentEngine === "clutch") {
+          // Dedicated LinkedIn company discovery (Yahoo site: search + public company pages).
+          if (browser) {
+            try {
+              const li = await discoverLinkedInCompanies(browser, request, targetPerEngine, existingNames, {
+                isCancelled: options?.isCancelled,
+                isPaused: options?.isPaused,
+                isSkipped: options?.isSkipped,
+                onFound: (_lead, total) => options?.onProgress?.({
+                  stage: "collecting-results",
+                  message: `Found ${total} LinkedIn companies in ${request.city}...`,
+                  totalPlaces: request.maxResults,
+                  processedPlaces: allCollectedLeads.length,
+                  rowsCollected: allCollectedLeads.length + engineLeads.length + 1,
+                  latestRows: [...allCollectedLeads, ...engineLeads, _lead],
+                }),
+              });
+              engineLeads.push(...li);
+            } catch (e) {
+              const msg = e instanceof Error ? e.message : String(e);
+              if (["CANCELLED", "PAUSED", "SKIPPED"].includes(msg)) throw e;
+              console.warn("[linkedin] discovery failed:", msg);
+              options?.onError?.(`LinkedIn discovery failed: ${msg}`);
+            }
+          }
           const url = `https://clutch.co/search?q=${encodeURIComponent(request.category + " " + request.city)}`;
           await gotoWithTelemetry(page, url, 12000);
           await page.waitForTimeout(1000);
@@ -702,7 +742,7 @@ export async function searchDirectorySource(
             engineLeads.push({
               name: cleanName,
               category: request.category,
-              address: request.city,
+              address: "",
               phone: "",
               mapsPhone: "",
               websitePhone: "",
@@ -710,8 +750,8 @@ export async function searchDirectorySource(
               email: "",
               contactName: "",
               contactTitle: "Founder / CEO",
-              rating: "4.8",
-              reviews: "25",
+              rating: "",
+              reviews: "",
               mapsUrl: profileUrl,
               sourceUrl: profileUrl,
               city: request.city,
@@ -744,7 +784,7 @@ export async function searchDirectorySource(
             engineLeads.push({
               name: cleanName,
               category: request.category,
-              address: request.city,
+              address: "",
               phone: extractPhone(item.phone),
               mapsPhone: extractPhone(item.phone),
               websitePhone: "",
@@ -752,8 +792,8 @@ export async function searchDirectorySource(
               email: "",
               contactName: "",
               contactTitle: "Managing Partner",
-              rating: "4.4",
-              reviews: "30",
+              rating: "",
+              reviews: "",
               mapsUrl: profileUrl,
               sourceUrl: profileUrl,
               city: request.city,
@@ -772,7 +812,7 @@ export async function searchDirectorySource(
           engineLeads.push({
             name: pageTitle.slice(0, 50),
             category: request.category,
-            address: request.city,
+            address: "",
             phone: phone || "",
             mapsPhone: phone || "",
             websitePhone: "",
@@ -780,8 +820,8 @@ export async function searchDirectorySource(
             email: emails[0] || "",
             contactName: "",
             contactTitle: "Directory Lead",
-            rating: "5.0",
-            reviews: "1",
+            rating: "",
+            reviews: "",
             mapsUrl: customUrl,
             sourceUrl: customUrl,
             city: request.city,
@@ -821,7 +861,7 @@ export async function searchDirectorySource(
         latestRows: [...allCollectedLeads, ...engineLeads],
       });
 
-      const CONCURRENCY = 12;
+      const CONCURRENCY = 3;
       for (let i = 0; i < engineLeads.length; i += CONCURRENCY) {
         if (options?.isCancelled?.()) throw new Error("CANCELLED");
         if (options?.isPaused?.()) throw new Error("PAUSED");

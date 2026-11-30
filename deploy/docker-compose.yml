@@ -1,0 +1,23 @@
+services:
+  scraper:
+    build: .
+    init: true
+    shm_size: "1gb"
+    env_file: .env
+    environment:
+      - DB_PATH=/app/storage/app.db
+    volumes:
+      - ./storage:/app/storage
+    restart: unless-stopped
+  caddy:
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    environment:
+      - DOMAIN=${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [scraper]
+    restart: unless-stopped
+volumes:
+  caddy_data:

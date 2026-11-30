@@ -12,9 +12,12 @@
   "permissions": [
     "storage",
     "unlimitedStorage",
-    "tabs"
+    "tabs",
+    "scripting"
   ],
   "host_permissions": [
+    "https://www.linkedin.com/*",
+    "https://*.linkedin.com/*",
     "http://127.0.0.1:3030/*",
     "http://localhost:3030/*"
   ],
