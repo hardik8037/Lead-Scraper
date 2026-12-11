@@ -101,7 +101,7 @@
           </div>
         </div>
 
-        <div class="topbar-center">
+        <div class="topbar-center topbar-metrics">
           <div class="status-chip topbar-status">
             <span id="server-dot" class="live-dot"></span>
             <span id="server-status">Checking server...</span>
@@ -130,29 +130,40 @@
             <button id="workspace-theme-light-btn" class="theme-btn" type="button" data-theme-choice="light">Light</button>
             <button id="workspace-theme-dark-btn" class="theme-btn" type="button" data-theme-choice="dark">Dark</button>
           </div>
-          <div class="user-pill">
-            <span id="user-avatar" class="user-avatar">U</span>
-            <div>
-              <strong id="user-name">User</strong>
-              <small id="user-email">-</small>
+          <details class="more-menu user-menu">
+            <summary class="user-pill" title="Account and data">
+              <span id="user-avatar" class="user-avatar">U</span>
+              <div class="user-pill-text">
+                <strong id="user-name">User</strong>
+                <small id="user-email">-</small>
+              </div>
+              <span class="chevron">▾</span>
+            </summary>
+            <div class="more-menu-pop right">
+              <div class="menu-label">Theme</div>
+              <div class="menu-theme-row">
+                <button class="menu-item" type="button" data-theme-choice="light">☀️ Light</button>
+                <button class="menu-item" type="button" data-theme-choice="dark">🌙 Dark</button>
+              </div>
+              <div class="menu-sep"></div>
+              <div class="menu-label">Manage data</div>
+              <button id="clear-errors-btn" class="menu-item warn" title="Clear all error logs" type="button">🗑️ Clear error logs</button>
+              <button id="clear-jobs-btn" class="menu-item danger" title="Clear all jobs and leads" type="button">🗑️ Clear all jobs</button>
+              <button id="clear-data-btn" class="menu-item danger" title="Clear all jobs, leads, errors, &amp; cache" type="button">💥 Clear everything</button>
+              <div class="menu-sep"></div>
+              <button id="logout-btn" class="menu-item" type="button">↩ Logout</button>
             </div>
-          </div>
-          <div style="display: flex; gap: 0.25rem;">
-            <button id="clear-errors-btn" class="btn btn-secondary" style="border-color:#f59e0b;color:#f59e0b;" title="Clear all error logs" type="button">🗑️ Errors</button>
-            <button id="clear-jobs-btn" class="btn btn-secondary" style="border-color:#ef4444;color:#ef4444;" title="Clear all jobs and leads" type="button">🗑️ Jobs</button>
-            <button id="clear-data-btn" class="btn btn-secondary" style="border-color:#b91c1c;color:#b91c1c;" title="Clear all jobs, leads, errors, & cache" type="button">💥 Clear All</button>
-          </div>
-          <button id="logout-btn" class="btn btn-secondary" type="button">Logout</button>
+          </details>
         </div>
       </header>
 
       <div class="workspace">
         <aside class="sidebar card">
-          <button class="nav-btn active" type="button" data-tab="overview"><span class="nav-icon" data-icon="dashboard"></span><span>Overview</span></button>
-          <button class="nav-btn" type="button" data-tab="campaign"><span class="nav-icon" data-icon="rocket"></span><span>New Campaign</span></button>
-          <button class="nav-btn" type="button" data-tab="schedules"><span class="nav-icon" data-icon="calendar"></span><span>Schedules</span></button>
-          <button class="nav-btn" type="button" data-tab="jobs"><span class="nav-icon" data-icon="briefcase"></span><span>Jobs</span></button>
-          <button class="nav-btn" type="button" data-tab="logs"><span class="nav-icon" data-icon="logs"></span><span>Error Logs</span></button>
+          <button class="nav-btn active" type="button" data-tab="overview"><span class="nav-icon" data-icon="dashboard"></span><span class="nav-label">Overview</span></button>
+          <button class="nav-btn" type="button" data-tab="campaign"><span class="nav-icon" data-icon="rocket"></span><span class="nav-label" data-short="Campaign">New Campaign</span></button>
+          <button class="nav-btn" type="button" data-tab="schedules"><span class="nav-icon" data-icon="calendar"></span><span class="nav-label">Schedules</span></button>
+          <button class="nav-btn" type="button" data-tab="jobs"><span class="nav-icon" data-icon="briefcase"></span><span class="nav-label">Jobs</span></button>
+          <button class="nav-btn" type="button" data-tab="logs"><span class="nav-icon" data-icon="logs"></span><span class="nav-label" data-short="Errors">Error Logs</span></button>
 
           <div class="sidebar-spacer"></div>
 
@@ -231,6 +242,13 @@
                   <textarea id="category-input" rows="4" placeholder="Dentists&#10;Restaurants&#10;Gyms"></textarea>
                   <small>Use one per line or comma-separated values.</small>
                 </label>
+                <div class="kw-suggest">
+                  <div class="kw-suggest-bar">
+                    <button id="kw-suggest-btn" class="btn btn-secondary btn-sm" type="button" title="AI suggests related search terms for the chosen country and states, in English and the local language">✨ Suggest keywords</button>
+                    <small id="kw-suggest-hint">Pick country & states first for local terms and languages.</small>
+                  </div>
+                  <div id="kw-suggest-panel" class="kw-suggest-panel hidden"></div>
+                </div>
 
                 <div class="grid-2">
                   <label class="field">
@@ -277,10 +295,12 @@
                   </div>
                   <input id="city-search" type="text" placeholder="Search cities">
                   <div class="inline-actions compact-top">
-                    <button id="pick-top-btn" class="btn btn-ghost" type="button">Top 30</button>
+                    <button id="pick-best-btn" class="btn btn-ghost" type="button" title="Let AI pick the cities with the most businesses for your keywords">✨ Best for keywords</button>
+                    <button id="pick-top-btn" class="btn btn-ghost" type="button" title="Best 30 cities per state for your keywords (biggest 30 when there are no keywords)">Top 30</button>
                     <button id="pick-all-btn" class="btn btn-ghost" type="button">Select All</button>
                     <button id="clear-cities-btn" class="btn btn-ghost" type="button">Clear</button>
                   </div>
+                  <p id="city-ai-note" class="hint hidden" style="margin:6px 0;font-size:12px;"></p>
                   <div id="city-list" class="city-list"><div class="empty-state">Select a country and state first.</div></div>
                 </div>
               </article>
@@ -305,7 +325,8 @@
                       </div>
                       <div id="source-options-list" class="custom-select-options">
                         <label class="custom-select-option" style="display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background 0.2s;"><input type="checkbox" value="google_maps" checked> 🌐 Google Maps Places</label>
-                        <label class="custom-select-option" style="display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background 0.2s;"><input type="checkbox" value="yellowpages"> 🟡 YellowPages / Yell Directory</label>
+                        <label class="custom-select-option" style="display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background 0.2s;"><input type="checkbox" value="overture"> 🗺️ Overture Maps (free, fast)</label>
+                        <label class="custom-select-option" style="display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background 0.2s;"><input type="checkbox" value="yellowpages">🟡 YellowPages / Yell Directory</label>
                         <label class="custom-select-option" style="display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background 0.2s;"><input type="checkbox" value="yelp"> 🔴 Yelp / TripAdvisor Profiles</label>
                         <label class="custom-select-option" style="display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background 0.2s;"><input type="checkbox" value="clutch"> 🔵 LinkedIn / Clutch B2B Networks</label>
                         <label class="custom-select-option" style="display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background 0.2s;"><input type="checkbox" value="justdial"> 🟠 Justdial / Sulekha (India Directory)</label>
@@ -338,6 +359,11 @@
                 <label class="toggle-card">
                   <input id="toggle-whatsapp-only" type="checkbox">
                   <div><strong>WhatsApp Numbers Only Filter</strong><small>Strictly filter out landlines so 100% of exported leads have WhatsApp.</small></div>
+                </label>
+
+                <label class="toggle-card" id="ai-check-card">
+                  <input id="toggle-ai-check" type="checkbox">
+                  <div><strong>AI quality check 🤖</strong><small id="ai-check-hint">AI removes leads that aren't the business type you searched (kept in Full data). Needs NVIDIA_API_KEY in .env.</small></div>
                 </label>
 
                 <label class="toggle-card" style="display: none !important;">
@@ -454,6 +480,8 @@
                   </select>
                   <input id="jobs-search-input" type="text" class="filter-input" placeholder="Search jobs...">
                 </div>
+                <label class="jobs-select-all-label"><input id="jobs-select-all" class="job-check" type="checkbox"> Select all</label>
+                <button id="delete-selected-jobs-btn" class="btn btn-secondary btn-danger-outline" type="button" disabled>🗑️ Delete selected</button>
                 <button id="export-all-btn" class="btn btn-secondary" type="button">Export All CSVs</button>
                 <button id="refresh-jobs-btn" class="btn btn-secondary" type="button">Refresh</button>
               </div>

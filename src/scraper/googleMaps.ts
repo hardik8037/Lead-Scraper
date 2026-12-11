@@ -4,7 +4,7 @@ import { LeadRecord, SearchRequest, SearchRunProgress } from "../types";
 import { CFG } from "../config";
 import { solveCaptcha } from "./captcha";
 import { pickProxy } from "./proxyPool";
-import { formatPhoneNumber } from "../utils/phone";
+import { formatPhoneNumber, currentCountry } from "../utils/phone";
 
 const RESULT_LINK_SELECTOR  = 'a[href*="/maps/place/"], a[href*="/place/"], a.hfpxzc, a[aria-label][href*="place"]';
 const PLACE_TITLE_SELECTOR  = "h1.DUwDvf, h1.fontHeadlineLarge, h1";
@@ -280,6 +280,9 @@ async function extractDetails(page: Page, url: string, city: string, options: Se
   ]);
 
   if (!name && title.includes("·"))     name     = nw(title.split("·")[0]);
+  // Closed businesses are wasted leads. Page script as a plain string (CLAUDE.md: tsx __name gotcha).
+  const topText = String(await page.evaluate("(document.querySelector('div[role=main]') || document.body || {innerText:''}).innerText.slice(0, 1500)").catch(() => ""));
+  if (/permanently closed/i.test(topText)) throw new Error("CLOSED");
   if (!name)                            name     = title;
   if (!category && title.includes("·")) category = nw(title.split("·").slice(1).join("·"));
 
@@ -328,7 +331,7 @@ async function extractDetails(page: Page, url: string, city: string, options: Se
   };
 }
 
-async function extractWithRetry(browser: any, url: string, city: string, options: SearchOptions, proxySeed?: string): Promise<LeadRecord | null> {
+async function extractWithRetry(browser: any, url: string, city: string, options: SearchOptions, proxySeed?: string, shared?: BrowserContext): Promise<LeadRecord | null> {
   const domain = new URL(url).hostname;
   const startMs = Date.now();
   let success = false;
@@ -337,12 +340,13 @@ async function extractWithRetry(browser: any, url: string, city: string, options
     if (options.isPaused?.()) throw new Error("PAUSED");
     if (options.isCancelled?.()) throw new Error("CANCELLED");
 
-    const context = await createSingleContext(browser, proxySeed);
+    // One shared context per run: Maps scripts stay cached, so each place loads much faster.
+    const context = shared ?? await createSingleContext(browser, proxySeed);
     const page = await context.newPage();
 
     const abortWatcher = setInterval(() => {
       if (options.isCancelled?.() || options.isPaused?.() || options.isSkipped?.()) {
-        context.close().catch(() => {});
+        (shared ? page : context).close().catch(() => {});
       }
     }, 500);
 
@@ -358,6 +362,7 @@ async function extractWithRetry(browser: any, url: string, city: string, options
       if (msg === "CANCELLED") throw err;
       if (msg === "PAUSED") throw err;
       if (msg === "SKIPPED") throw err;
+      if (msg === "CLOSED") return null;
       if (msg === "CAPTCHA_OR_BLOCK") {
         metricsCollector.recordError(domain, ErrorCategory.CAPTCHA);
         throw err;
@@ -368,7 +373,7 @@ async function extractWithRetry(browser: any, url: string, city: string, options
     } finally {
       clearInterval(abortWatcher);
       await page.close().catch(() => {});
-      await context.close().catch(() => {});
+      if (!shared) await context.close().catch(() => {});
     }
   }
   
@@ -429,8 +434,13 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
 
   const searchContext = await createSingleContext(browser, options.proxySeed);
   const page = await searchContext.newPage();
-  const query = `${request.category} in ${request.city}`;
-  const searchUrl = `https://www.google.com/maps/search/${encodeURIComponent(query)}`;
+  // Country name stops look-alike cities (Hyderabad IN/PK, London GB/CA); gl/hl = local results, English labels.
+  const iso = currentCountry();
+  let countryName = "";
+  try { countryName = new Intl.DisplayNames(["en"], { type: "region" }).of(iso) || ""; } catch { /* keep empty */ }
+  const withCountry = countryName && !request.city.toLowerCase().includes(countryName.toLowerCase()) ? `${request.city}, ${countryName}` : request.city;
+  const query = `${request.category} in ${withCountry}`;
+  const searchUrl = `https://www.google.com/maps/search/${encodeURIComponent(query)}?hl=en&gl=${iso.toLowerCase()}`;
 
   const abortWatcher = setInterval(() => {
     if (options.isCancelled?.() || options.isPaused?.() || options.isSkipped?.()) {
@@ -462,7 +472,12 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
     await sleep(T.searchSettle());
     if (options.isCancelled?.()) throw new Error("CANCELLED");
     if (options.isPaused?.()) throw new Error("PAUSED");
-    const collectedRawUrls = await collectPlaceUrls(page, request.maxResults, options);
+    // A search with one exact hit opens that business's page directly instead of a results list.
+    await Promise.race([
+      page.waitForSelector('div[role="feed"]', { timeout: 8000 }),
+      page.waitForURL(/\/maps\/place\//, { timeout: 8000 }),
+    ]).catch(() => {});
+    const collectedRawUrls = /\/maps\/place\//.test(page.url()) ? [page.url()] : await collectPlaceUrls(page, request.maxResults, options);
     let placeUrls = [...new Set(collectedRawUrls.map(normUrl))];
     
     if (options.skipUrls && options.skipUrls.size > 0) {
@@ -477,6 +492,7 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
     let captchaHit = false;
     const liveRows: LeadRecord[] = [];
 
+    const detailCtx = await createSingleContext(browser, options.proxySeed);
     const rows = await mapConcurrent(placeUrls, clamp(CFG.DETAIL_CONCURRENCY, 1, 8), async (placeUrl, index) => {
       if (captchaHit) return null;
       if (options.isCancelled?.()) throw new Error("CANCELLED");
@@ -486,7 +502,7 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
       let row: LeadRecord | null = null;
       const workerSeed = `${options.proxySeed || "seed"}-${index}`;
       try {
-        row = await extractWithRetry(browser, placeUrl, request.city, options, workerSeed);
+        row = await extractWithRetry(browser, placeUrl, request.city, options, workerSeed, detailCtx);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "";
         if (msg === "CANCELLED") throw err;
@@ -514,7 +530,7 @@ export async function searchGoogleMaps(request: SearchRequest, options: SearchOp
       if (options.isSkipped?.()) throw new Error("SKIPPED");
       await sleep(T.placeJitter());
       return row;
-    });
+    }).finally(() => detailCtx.close().catch(() => {}));
 
     const valid = rows.filter((r): r is LeadRecord => Boolean(r?.name));
     if (captchaHit) console.warn(`[scraper] CAPTCHA mid-run for "${query}". Partial: ${valid.length}`);
@@ -562,7 +578,9 @@ export async function createSingleContext(browser: any, proxySeed?: string): Pro
       "gtm.js",
     ].some(term => url.includes(term));
 
-    const isHeavy = ["image", "media", "font"].includes(type);
+    const isHeavy = ["image", "media", "font"].includes(type)
+      // Map tiles, street view and static maps: never needed for the business details
+      || /\/maps\/vt|\/maps\/api\/js\/staticmap|streetviewpixels|\/kh\/v=|\/vt\?|geo[0-9]\.ggpht|maps\.gstatic\.com\/mapfiles\/.*\.(png|svg)|\/maps\/preview\/(log|photo)|\/gen_204|\/log\?/.test(url);
 
     // Block stylesheets from non-Google domains to speed up page loads
     const isExternalCss = type === "stylesheet" && !url.includes("google") && !url.includes("gstatic");

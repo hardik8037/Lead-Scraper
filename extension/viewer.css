@@ -381,3 +381,21 @@ tbody td a {
     grid-template-columns: 1fr;
   }
 }
+
+/* Filters */
+.filter-panel { margin-top: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+.filter-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.f-chip { display: inline-flex; align-items: center; cursor: pointer; user-select: none; }
+.f-chip input { position: absolute; opacity: 0; pointer-events: none; }
+.f-chip span { padding: 8px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-soft); color: var(--text-soft); font-size: 12px; font-weight: 800; transition: all .15s; }
+.f-chip input:checked + span { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+.f-chip input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 2px; }
+.filter-selects { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.filter-selects label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; font-weight: 800; color: var(--text-soft); text-transform: uppercase; letter-spacing: .03em; }
+.filter-selects select { min-width: 120px; max-width: 220px; padding: 9px 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel-soft); color: var(--text); font-size: 13px; font-weight: 600; text-transform: none; }
+.btn-sm { padding: 9px 12px; font-size: 12px; border-radius: 12px; }
+@media (max-width: 700px) {
+  .filter-selects label { flex: 1 1 calc(50% - 10px); }
+  .filter-selects select { max-width: none; width: 100%; }
+  .filter-selects .btn-sm { flex: 1 1 100%; }
+}

@@ -39,10 +39,41 @@
       <article class="mini-kpi card"><small>Filename</small><strong id="kpi-file">-</strong></article>
     </section>
 
+    <section class="filter-panel card" id="filter-panel">
+      <div class="filter-chips">
+        <label class="f-chip"><input type="checkbox" data-filter="whatsapp"><span>💬 WhatsApp only</span></label>
+        <label class="f-chip"><input type="checkbox" data-filter="phone"><span>📞 Has phone</span></label>
+        <label class="f-chip"><input type="checkbox" data-filter="owner"><span>👤 Has owner</span></label>
+        <label class="f-chip"><input type="checkbox" data-filter="email"><span>✉️ Has email</span></label>
+        <label class="f-chip"><input type="checkbox" data-filter="website"><span>🌐 Has website</span></label>
+        <label class="f-chip"><input type="checkbox" data-filter="linkedin"><span>🔗 Has LinkedIn</span></label>
+        <label class="f-chip"><input type="checkbox" data-filter="noWebsite"><span title="No website, or only a social media page">🚫 No website</span></label>
+        <label class="f-chip"><input type="checkbox" data-filter="noEmail"><span>🚫 No email</span></label>
+      </div>
+      <div class="filter-selects">
+        <label>Min rating
+          <select id="f-rating"><option value="0">Any</option><option value="3">3.0+</option><option value="3.5">3.5+</option><option value="4">4.0+</option><option value="4.5">4.5+</option></select>
+        </label>
+        <label>Max rating
+          <select id="f-maxrating"><option value="0">Any</option><option value="4.5">Below 4.5</option><option value="4">Below 4.0</option><option value="3.5">Below 3.5</option><option value="3">Below 3.0</option></select>
+        </label>
+        <label>Min reviews
+          <select id="f-reviews"><option value="0">Any</option><option value="5">5+</option><option value="20">20+</option><option value="50">50+</option><option value="100">100+</option></select>
+        </label>
+        <label>Source <select id="f-source"><option value="">All</option></select></label>
+        <label>City <select id="f-city"><option value="">All</option></select></label>
+        <label id="f-ai-wrap">AI check <select id="f-ai"><option value="">All</option><option value="yes">✅ Relevant</option><option value="unsure">❓ Unsure</option><option value="no">❌ Removed</option><option value="none">Not checked</option></select></label>
+        <label>Sort by
+          <select id="f-sort"><option value="">Original order</option><option value="reviews:-1">Most reviews</option><option value="reviews:1">Fewest reviews</option><option value="rating:-1">Highest rating</option><option value="rating:1">Lowest rating</option></select>
+        </label>
+        <button id="f-clear" class="btn btn-secondary btn-sm" type="button">Clear filters</button>
+      </div>
+    </section>
+
     <section class="table-panel card">
       <div class="table-toolbar">
         <span id="match-pill" class="soft-badge">0 matches</span>
-        <span class="hint">Click any heading to sort.</span>
+        <span class="hint">Click any heading to sort. Copy / Download use the filtered rows.</span>
       </div>
 
       <div id="state-message" class="state-message">Loading data...</div>

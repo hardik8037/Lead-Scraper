@@ -16,7 +16,7 @@ export const CFG = {
 
   MAX_PER_RUN: num(process.env.MAX_PER_RUN, 500),
   MAX_JOB_HISTORY: num(process.env.MAX_JOB_HISTORY, 100),
-  DETAIL_CONCURRENCY: num(process.env.DETAIL_CONCURRENCY, 8),
+  DETAIL_CONCURRENCY: num(process.env.DETAIL_CONCURRENCY, 4),
 
   HEADLESS: bool(process.env.HEADLESS, true),
   MAX_STAGNANT_ROUNDS: num(process.env.MAX_STAGNANT_ROUNDS, 10),

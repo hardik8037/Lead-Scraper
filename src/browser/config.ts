@@ -40,7 +40,7 @@ export const DEFAULT_PLATFORM_CONFIG: PlatformConfig = {
     cooldownMinutes: 30
   },
   browser: {
-    poolSize: 5,
+    poolSize: Math.max(1, Number(process.env.BROWSER_POOL_SIZE) || 1), // each pool slot is a whole Chrome; owner Mac is low on RAM
     maxBrowserAgeMinutes: 60,
     engine: "chromium",
     warmUpEnabled: false

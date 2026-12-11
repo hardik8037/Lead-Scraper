@@ -9,12 +9,18 @@ export type CampaignRequest = {
   categories: string[];
   cities: string[];
   country?: string;
+  /** State codes picked in the dashboard (used to refill the form on Re-run) */
+  states?: string[];
   sources?: string[];
   enableEmailEnrichment: boolean;
   enablePhoneEnrichment: boolean;
   webhookUrl?: string | null;
   maxPerSearch?: number;
   whatsappOnly?: boolean;
+  /** Ask AI to drop leads that are not the searched business type (needs NVIDIA_API_KEY) */
+  aiQualityCheck?: boolean;
+  /** English meaning of AI-suggested / local-language keywords, used by the relevance filter */
+  keywordHints?: Record<string, string>;
 };
 
 export type SearchStage =
@@ -38,6 +44,9 @@ export type SearchRunProgress = {
   currentQuery?: string;
   enrichedCount?: number;
   remainingSearches?: number;
+  /** Time the job actually spent running (paused time excluded), ms */
+  activeMs?: number;
+  activeAt?: string;
   latestRows?: LeadRecord[];
 };
 
@@ -70,6 +79,16 @@ export type LeadRecord = {
   industry?: string;
   companySize?: string;
   linkedinPhone?: string;
+  linkedinUrl?: string;
+  /** AI quality check: "yes", "unsure" or "no: <reason>" */
+  aiCheck?: string;
+  /** Directory lead: the website was proven to belong to this business (internal) */
+  siteVerified?: boolean;
+  phone2?: string;
+  /** internal, used to rank phones; not exported to CSV */
+  websitePhone2?: string;
+  ownerPhone?: string;
+  otherPhones?: string;
   about?: string;
   scrapedAt: string;
 };
@@ -138,6 +157,7 @@ export type ScrapeJobListItem = {
   progress: SearchRunProgress;
   request?: CampaignRequest;
   result?: Omit<ScrapeJobResult, 'rows'> & { rows: never[] } | null;
+  errorLog?: JobErrorEntry[];
   count: number;
   skippedDuplicates: number;
   enrichedCount: number;

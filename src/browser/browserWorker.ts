@@ -6,6 +6,8 @@ export class BrowserWorker implements IBrowserWorker {
   public state: WorkerState = WorkerState.INITIALIZING;
   
   private requestsServed = 0;
+  /** Pages opened in this Chrome; used to restart it before memory creeps up (see ResourceManager). */
+  public pagesOpened = 0;
   private createdAtMs = Date.now();
   private pool: IBrowserPool;
 
@@ -18,6 +20,14 @@ export class BrowserWorker implements IBrowserWorker {
     this.id = id;
     this.pool = pool;
     this.state = WorkerState.READY;
+
+    // Count every page opened in any context of this browser.
+    const origNewContext = browser.newContext.bind(browser);
+    (browser as any).newContext = async (...args: any[]) => {
+      const ctx = await origNewContext(...args);
+      ctx.on("page", () => { this.pagesOpened++; });
+      return ctx;
+    };
     
     // Listen for underlying browser disconnection
     this.browser.on("disconnected", () => {

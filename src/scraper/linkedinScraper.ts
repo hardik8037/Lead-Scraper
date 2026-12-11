@@ -1,12 +1,14 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { Browser, BrowserContext } from "playwright";
 import { LeadRecord, SearchRequest } from "../types";
 import { isStrictTopicMatch, SYNONYMS, AMBIGUOUS_TERMS } from "./relevanceFilter";
-import { cleanPhone } from "../utils/phone";
+import { cleanPhone, findPhonesInText, phoneKind } from "../utils/phone";
 import { addLoggedInPhones, linkedInLoginEnabled } from "./linkedinAuth";
 
 /**
  * LinkedIn company discovery.
- * 1. Yahoo search `site:linkedin.com/company` (fresh browser context per request: Yahoo shows a
+ * 1. Yahoo search `site:linkedin.com/company` (one session; we wait when Yahoo shows a
  *    bot check after the first search in a session). Bing ignores `site:` for bots; DDG/Startpage block.
  * 2. Open each public company page (no login needed) and read name, website, industry, size, HQ, about.
  * Page scripts are plain strings (see CLAUDE.md: tsx `__name` gotcha).
@@ -73,6 +75,31 @@ const PROFILE_JS = `(function () {
 
 const JUNK = /\b(wikipedia|news|jobs?|careers?|recruit\w*|medical|hospital|tourism|wealth|shares?|iepf|legal|real estate)\b/i;
 
+
+// ---------- Disk cache: company pages 30 days, Yahoo result pages 7 days (storage/linkedin-cache.json) ----------
+const CACHE_FILE = path.resolve(process.cwd(), "storage", "linkedin-cache.json");
+const PAGE_TTL = 30 * 864e5;
+const SEARCH_TTL = 7 * 864e5;
+type CacheShape = { pages: Record<string, { at: number; data: any }>; searches: Record<string, { at: number; hits: Hit[] }> };
+let cache: CacheShape | null = null;
+let saveTimer: NodeJS.Timeout | null = null;
+
+function loadCache(): CacheShape {
+  if (cache) return cache;
+  try { cache = JSON.parse(fs.readFileSync(CACHE_FILE, "utf8")); } catch { cache = { pages: {}, searches: {} }; }
+  const now = Date.now();
+  for (const [k, v] of Object.entries(cache!.pages)) if (now - v.at > PAGE_TTL) delete cache!.pages[k];
+  for (const [k, v] of Object.entries(cache!.searches)) if (now - v.at > SEARCH_TTL) delete cache!.searches[k];
+  return cache!;
+}
+function saveCacheSoon() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    try { fs.writeFileSync(CACHE_FILE, JSON.stringify(cache)); } catch { /* non-fatal */ }
+  }, 2000);
+}
+
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const jitter = (min: number, max: number) => min + Math.floor(Math.random() * (max - min));
 
@@ -84,17 +111,14 @@ function checkAbort(ctl: Ctl) {
 
 /** Best phone in LinkedIn text (Phone field, About, Specialties). Mobile beats landline; toll-free only if alone. */
 export function extractPhoneFromText(text: string): string {
-  const found: string[] = [];
-  // Any digit run with spaces, dots, dashes or brackets between digits; cleanPhone() validates it.
-  const re = /\+?\d[\d\s().-]{7,17}\d/g;
-  for (const m of (text || "").match(re) || []) {
-    const digits = m.replace(/\D/g, "").replace(/^0+/, "");
-    const ok = cleanPhone(digits.length === 10 && /^[6-9]/.test(digits) ? "+91" + digits : digits.length === 10 ? digits : digits.startsWith("91") ? "+" + digits : digits, "IN");
-    if (ok && !found.includes(ok)) found.push(ok);
+  // Numbers valid for the job's country (libphonenumber); mobile first, toll-free only if alone.
+  const found = findPhonesInText(text || "").map(p => p.number);
+  if (!found.length) {
+    const one = cleanPhone((text || "").trim());   // the Phone field alone, e.g. "9136208011"
+    if (one) found.push(one);
   }
-  const isFree = (p: string) => /^(91)?1800/.test(p);
-  const mobile = found.find(p => /^91[6-9]\d{9}$/.test(p));
-  return mobile || found.find(p => !isFree(p)) || found[0] || "";
+  const unique = [...new Set(found)];
+  return unique.find(p => phoneKind(p) === "mobile") || unique.find(p => phoneKind(p) !== "tollfree") || unique[0] || "";
 }
 
 /** Canonical company URL, or "" if it isn't a company page. */
@@ -145,11 +169,14 @@ async function newCtx(browser: Browser): Promise<BrowserContext> {
   return ctx;
 }
 
-/** One Yahoo results page in a throwaway context. Returns null when Yahoo blocked us. */
+/** One Yahoo results page. Uses one session per run (no session switching to dodge Yahoo's bot check).
+ *  Returns null when Yahoo blocked us. */
+let yahooCtx: { browser: Browser; ctx: BrowserContext } | null = null;
 async function yahooPage(browser: Browser, query: string, offset: number): Promise<Hit[] | null> {
-  const ctx = await newCtx(browser);
+  if (yahooCtx && yahooCtx.browser !== browser) { await yahooCtx.ctx.close().catch(() => {}); yahooCtx = null; }
+  if (!yahooCtx) yahooCtx = { browser, ctx: await newCtx(browser) };
+  const page = await yahooCtx.ctx.newPage();
   try {
-    const page = await ctx.newPage();
     const res = await page.goto(`https://search.yahoo.com/search?p=${encodeURIComponent(query)}&b=${offset}`, {
       waitUntil: "domcontentloaded",
       timeout: 15000,
@@ -160,7 +187,7 @@ async function yahooPage(browser: Browser, query: string, offset: number): Promi
   } catch {
     return null;
   } finally {
-    await ctx.close().catch(() => {});
+    await page.close().catch(() => {});
   }
 }
 
@@ -191,25 +218,48 @@ function buildQueries(category: string, city: string): string[] {
   const words = kwLite.toLowerCase().split(/[^a-z]+/).filter(w => w.length > 2);
   const related = new Set<string>();
   for (const w of words) for (const s of SYNONYMS[w] || []) { const t = s.trim(); if (t.length > 3 && !AMBIGUOUS_TERMS.has(t) && !/-$/.test(t) && !kwLite.toLowerCase().includes(t)) related.add(t); }
-  [...related].slice(0, 6).forEach(r => q.add(`${r} ${city} ${site}`));
+  [...related].slice(0, 4).forEach(r => q.add(`${r} ${city} ${site}`));
   return [...q];
+}
+
+async function cachedYahooPage(browser: Browser, query: string, offset: number): Promise<Hit[] | null> {
+  const c = loadCache();
+  const key = `${query.toLowerCase()}|${offset}`;
+  const hit = c.searches[key];
+  if (hit) return hit.hits;
+  const hits = await yahooPage(browser, query, offset);
+  if (hits) { c.searches[key] = { at: Date.now(), hits }; saveCacheSoon(); }
+  return hits;
 }
 
 async function collectCompanyUrls(browser: Browser, request: SearchRequest, want: number, ctl: Ctl): Promise<Hit[]> {
   const city = request.city.trim();
   const queries = buildQueries(request.category, city);
   const found = new Map<string, Hit>();
+  let yahooWaited = false, searchStopped = false;
   for (const [qi, q] of queries.entries()) {
+    if (searchStopped) {
+      // Still use cached pages for the remaining queries.
+      for (let pg = 0; pg < MAX_PAGES_PER_QUERY; pg++) {
+        const c = loadCache().searches[`${q.toLowerCase()}|${pg * 7 + 1}`];
+        if (!c) break;
+        for (const h of c.hits) { const url = normalizeLinkedInCompanyUrl(h.url); if (url && !found.has(url)) found.set(url, { ...h, url }); }
+      }
+      continue;
+    }
     // Main queries go deep; related-word queries only 2 pages (results degrade fast).
-    const maxPages = qi < 3 ? MAX_PAGES_PER_QUERY : 2;
+    const maxPages = qi < 3 ? MAX_PAGES_PER_QUERY : 1;
     for (let pg = 0; pg < maxPages && found.size < want; pg++) {
       checkAbort(ctl);
-      let hits = await yahooPage(browser, q, pg * 7 + 1);
+      let hits = await cachedYahooPage(browser, q, pg * 7 + 1);
+      const fromCache = !!loadCache().searches[`${q.toLowerCase()}|${pg * 7 + 1}`] && hits !== null;
       if (hits === null) {
-        console.warn(`[linkedin] Yahoo blocked "${q}" page ${pg + 1}; retrying after pause`);
-        await sleep(jitter(6000, 9000));
-        hits = await yahooPage(browser, q, pg * 7 + 1);
-        if (hits === null) { console.warn(`[linkedin] Yahoo still blocked; next query`); break; }
+        if (yahooWaited) { searchStopped = true; console.warn("[linkedin] Yahoo still blocking; stopping searches (cached results and similar pages still used)"); break; }
+        yahooWaited = true;
+        console.warn(`[linkedin] Yahoo asked us to slow down on "${q}" page ${pg + 1}; waiting 60s`);
+        await sleep(60000);
+        hits = await cachedYahooPage(browser, q, pg * 7 + 1);
+        if (hits === null) { searchStopped = true; console.warn("[linkedin] Yahoo still blocking; stopping searches (cached results and similar pages still used)"); break; }
       }
       let added = 0;
       for (const h of hits) {
@@ -219,7 +269,7 @@ async function collectCompanyUrls(browser: Browser, request: SearchRequest, want
         added++;
       }
       if (hits.length === 0 || added === 0) break;
-      await sleep(jitter(1500, 3000));
+      if (!fromCache) await sleep(jitter(1500, 3000));
     }
     if (found.size >= want) break;
   }
@@ -230,20 +280,67 @@ async function collectCompanyUrls(browser: Browser, request: SearchRequest, want
     Number(mentionsCity(`${b.title} ${b.snippet}`, cityNames)) - Number(mentionsCity(`${a.title} ${a.snippet}`, cityNames)));
 }
 
-async function readProfile(browser: Browser, url: string): Promise<any | null> {
-  const ctx = await newCtx(browser);
+// One logged-out session for company pages. When LinkedIn rate-limits it (999/429/sign-in wall) we wait;
+// we never switch sessions to get around the limit.
+let sharedCtx: { browser: Browser; ctx: BrowserContext } | null = null;
+async function getSharedCtx(browser: Browser): Promise<BrowserContext> {
+  if (sharedCtx && sharedCtx.browser !== browser) { await sharedCtx.ctx.close().catch(() => {}); sharedCtx = null; }
+  if (!sharedCtx) sharedCtx = { browser, ctx: await newCtx(browser) };
+  return sharedCtx.ctx;
+}
+
+async function fetchProfile(browser: Browser, url: string): Promise<any | "wall" | null> {
+  const ctx = await getSharedCtx(browser);
+  const page = await ctx.newPage();
   try {
-    const page = await ctx.newPage();
     const res = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15000 });
-    if (!res || res.status() >= 400) return null;
+    if (!res) return null;
+    if (res.status() === 999 || res.status() === 429 || /authwall|login|signup/.test(page.url())) return "wall";
+    if (res.status() >= 400) return null;
     const data: any = await page.evaluate(PROFILE_JS).catch(() => null);
-    if (!data || data.authwall || !data.name) return null;
-    return data;
+    if (data?.authwall) return "wall";
+    return data && data.name ? data : null;
   } catch {
     return null;
   } finally {
-    await ctx.close().catch(() => {});
+    await page.close().catch(() => {});
   }
+}
+
+let profileStats = { cached: 0, fetched: 0, limited: 0 };
+// Rate-limit handling: wait BACKOFF_MS once per hit; after MAX_BACKOFFS in one run, stop opening pages
+// (remaining leads keep their search-result details).
+const BACKOFF_MS = 90_000;
+const MAX_BACKOFFS = 2;
+let backoffs = 0;
+let limitedUntilEnd = false;
+let waiting: Promise<void> | null = null;
+async function readProfile(browser: Browser, url: string): Promise<any | null> {
+  const c = loadCache();
+  const hit = c.pages[url];
+  if (hit) { profileStats.cached++; return hit.data; }
+  if (limitedUntilEnd) { profileStats.limited++; return null; }
+  if (waiting) await waiting;
+  let data = await fetchProfile(browser, url);
+  if (data === "wall") {
+    if (backoffs >= MAX_BACKOFFS) {
+      limitedUntilEnd = true;
+      console.warn("[linkedin] still rate-limited after waiting; using search-result details for the rest of this run");
+      profileStats.limited++;
+      return null;
+    }
+    if (!waiting) {
+      backoffs++;
+      console.warn(`[linkedin] LinkedIn asked us to slow down; waiting ${BACKOFF_MS / 1000}s (${backoffs}/${MAX_BACKOFFS})`);
+      waiting = sleep(BACKOFF_MS).then(() => { waiting = null; });
+    }
+    await waiting;
+    data = await fetchProfile(browser, url);
+    if (data === "wall") { profileStats.limited++; data = null; }
+  }
+  profileStats.fetched++;
+  if (data) { c.pages[url] = { at: Date.now(), data }; saveCacheSoon(); }
+  return data;
 }
 
 export async function discoverLinkedInCompanies(
@@ -253,6 +350,8 @@ export async function discoverLinkedInCompanies(
   existingNames: Set<string>,
   ctl: Ctl = {}
 ): Promise<LeadRecord[]> {
+  profileStats = { cached: 0, fetched: 0, limited: 0 };
+  backoffs = 0; limitedUntilEnd = false;
   const city = request.city.trim();
   const cityNames = [city, ...(CITY_ALIASES[city.toLowerCase()] || [])].join(" ");
   const searchHits = await collectCompanyUrls(browser, request, maxLeads * 3, ctl);
@@ -273,7 +372,8 @@ export async function discoverLinkedInCompanies(
       chunk.push(similarQueue.length ? { ...similarQueue.shift()!, similar: true } : searchQueue.shift()!);
     }
     visits += chunk.length;
-    const profiles = await Promise.all(chunk.map((h, idx) => sleep(idx * 400).then(() => readProfile(browser, h.url))));
+    const fetchedBefore = profileStats.fetched;
+    const profiles = await Promise.all(chunk.map((h, idx) => sleep(loadCache().pages[h.url] ? 0 : idx * 400).then(() => readProfile(browser, h.url))));
 
     chunk.forEach((hit, idx) => {
       const p = profiles[idx];
@@ -325,7 +425,7 @@ export async function discoverLinkedInCompanies(
       leads.push(lead);
       ctl.onFound?.(lead, leads.length);
     });
-    await sleep(jitter(800, 1600));
+    if (profileStats.fetched > fetchedBefore) await sleep(jitter(800, 1600));
   }
 
   // Optional: Phone field via a logged-in session (LINKEDIN_LI_AT), only for kept leads without a LinkedIn number.
@@ -335,6 +435,6 @@ export async function discoverLinkedInCompanies(
     } catch (e) { console.warn("[linkedin-login] failed:", e instanceof Error ? e.message : String(e)); }
   }
 
-  console.log(`[linkedin] ${leads.length} leads kept from ${visits} pages (${fromSimilar} via similar pages; skipped ${skippedCity} outside ${city}, ${skippedOffTopic} off-topic)`);
+  console.log(`[linkedin] ${leads.length} leads kept from ${visits} pages, ${profileStats.cached} from cache, ${profileStats.limited} rate-limited (${fromSimilar} via similar pages; skipped ${skippedCity} outside ${city}, ${skippedOffTopic} off-topic)`);
   return leads;
 }

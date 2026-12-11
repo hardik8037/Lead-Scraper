@@ -8,9 +8,11 @@ import { registerDedupRoutes } from "../routes/dedup.routes";
 import { registerExportRoutes } from "../routes/exports.routes";
 import { registerAuthRoutes } from "../modules/auth/auth.routes";
 import { locationRoutes } from "../routes/locations.routes";
+import { registerAiRoutes } from "../routes/ai.routes";
 
 export function registerRoutes(app: Express): void {
   registerHealthRoutes(app);
+  registerAiRoutes(app);
   registerAuthRoutes(app);
   registerExportRoutes(app);
   registerJobRoutes(app);

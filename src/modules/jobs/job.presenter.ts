@@ -10,7 +10,9 @@ export function toListItem(job: ScrapeJob): ScrapeJobListItem {
     query: job.query,
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
-    progress: job.progress,
+    // latestRows (live preview rows) can be large; the list doesn't need them.
+    progress: job.progress ? { ...job.progress, latestRows: undefined } : job.progress,
+    errorLog: job.errorLog.slice(-50),
     request: job.request,
     count: Math.max(liveRows, finalRows),
     skippedDuplicates: job.result?.skippedDuplicates ?? 0,
@@ -21,9 +23,12 @@ export function toListItem(job: ScrapeJob): ScrapeJobListItem {
     fullDownloadName: job.result?.fullDownloadName ?? null,
     fullCsvUrl: job.result?.fullFiles?.csvUrl ?? null,
     error: job.error,
+    // Rows and CSV text are omitted (they made this list ~80 MB); downloads fetch /api/jobs/:id.
     result: job.result ? {
       ...job.result,
-      rows: [] // Omit rows to save bandwidth in list view
+      rows: [],
+      csv: "",
+      fullCsv: undefined,
     } : null,
   };
 }

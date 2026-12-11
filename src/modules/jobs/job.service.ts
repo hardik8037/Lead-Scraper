@@ -3,11 +3,17 @@ import { chromium } from "playwright";
 import { browserPool, metricsCollector } from "../../browser";
 import { CFG } from "../../config";
 import { searchGoogleMaps, createBrowserContext } from "../../scraper/googleMaps";
-import { searchDirectorySource, SourceType } from "../../scraper/directoryScraper";
+import { searchDirectorySource, SourceType, enginesForCountry } from "../../scraper/directoryScraper";
 import { enrichRows } from "../../scraper/enricher";
+import { categoriesForKeyword } from "../../utils/aiTerms";
 import { isKeywordAccurate } from "../../scraper/relevanceFilter";
+import { completeFromMaps } from "../../scraper/mapsLookup";
+import { searchOverture } from "../../scraper/overture";
+import { dropUnprovenSite } from "../../scraper/siteMatch";
 import { enrichExecutiveDetails } from "../../scraper/executiveEnricher";
-import { mergeMasterLeads } from "../../storage/masterMerger";
+import { rankLeadPhones } from "../../utils/phoneRank";
+import { runWithCountry, currentCountry } from "../../utils/phone";
+import { mergeMasterLeads, nameKey, similarNames } from "../../storage/masterMerger";
 import { verifyEmailDeliverability } from "../../utils/emailVerifier";
 import { verifyWhatsappNumber } from "../../utils/whatsappVerifier";
 import { saveExport } from "../../storage/fileStore";
@@ -18,6 +24,7 @@ import {
   insertJob,
   isPauseRequested,
   isSkipRequested,
+  isEnrichmentSkipped,
   listRecoverableJobs,
   pruneJobs,
   saveResumeState,
@@ -38,6 +45,7 @@ import {
   SearchRunProgress,
 } from "../../types";
 import { toCsv } from "../../utils/csv";
+import { aiCheckRows, isAiRejected } from "../../utils/aiRelevance";
 import { campaignQueryLabel, exportLabel, toSearchRequests } from "../campaigns/campaignInputs";
 
 const MAX_HISTORY = CFG.MAX_JOB_HISTORY;
@@ -81,8 +89,8 @@ async function buildResult(
   runs: ScrapeJobResult["runs"],
   baseUrl: string,
 ): Promise<ScrapeJobResult> {
-  // 1. Save Clean (Deduplicated) Leads
-  const { newRows, skippedCount } = await filterNewRows(rawRows);
+  // 1. Save Clean (Deduplicated) Leads. Leads the AI check rejected stay only in the Full file.
+  const { newRows, skippedCount } = await filterNewRows(rawRows.filter(r => !isAiRejected(r)));
   const csv = toCsv(newRows);
   const info = await saveExport(newRows, csv, exportLabel(request));
   await markRowsSeen(newRows);
@@ -200,7 +208,10 @@ async function runCampaignSearches(
         ? job.request.sources as SourceType[] 
         : ["google_maps" as SourceType];
       const runGoogleMaps = sources.includes("all" as SourceType) || sources.includes("google_maps" as SourceType);
-      const dirSources = sources.includes("all" as SourceType) ? ["yellowpages", "yelp", "clutch", "justdial"] as SourceType[] : sources.filter(s => s !== "google_maps");
+      const dirSources = sources.includes("all" as SourceType) ? enginesForCountry(currentCountry()) : sources.filter(s => s !== "google_maps" && s !== "overture");
+      const runOverture = sources.includes("all") || sources.includes("overture");
+
+      const goodCategoriesSoon = categoriesForKeyword(search.category, job.request.keywordHints?.[search.category]); // asked while the search runs
 
       let resultRows: LeadRecord[] = [];
       let hadError: string | null = null;
@@ -270,6 +281,34 @@ async function runCampaignSearches(
         }
       }
 
+      if (runOverture) {
+        onProgress?.({
+          stage: "collecting-results",
+          message: `${query}: reading Overture Maps`,
+          totalPlaces: 0,
+          processedPlaces: 0,
+          rowsCollected: rows.length + resultRows.length,
+          totalRuns,
+          processedRuns: runs.length,
+          currentQuery: query,
+          remainingSearches: searches.length - searchIndex,
+        });
+        try {
+          const found = await searchOverture(search, { country: currentCountry(), states: job.request.states, hint: job.request.keywordHints?.[search.category] });
+          const have = [...rows, ...resultRows];
+          const phones = new Set(have.flatMap(r => [r.phone, r.mapsPhone, r.websitePhone]).filter(Boolean));
+          const names = have.filter(r => r.city === search.city).map(r => nameKey(r.name));
+          resultRows.push(...found.filter(r => !(r.phone && phones.has(r.phone)) && !names.some(n => similarNames(n, nameKey(r.name)))));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!runGoogleMaps && !dirSources.length) hadError = msg;
+          addJobError(job.id, `Overture Maps error: ${msg}`);
+        }
+        if (isCancelRequested(job.id)) throw new Error("CANCELLED");
+        if (isSkipRequested(job.id)) throw new Error("SKIPPED");
+        if (isPauseRequested(job.id)) return { rows: [...rows, ...resultRows], runs, failed, paused: true, remaining: searches.slice(searchIndex) };
+      }
+
       if (dirSources.length > 0) {
         try {
           const dirRows = await executeWithSelfHealing(
@@ -313,7 +352,12 @@ async function runCampaignSearches(
               });
             }
           );
-          resultRows.push(...dirRows);
+          resultRows.push(...await completeFromMaps(dirRows, [...rows, ...resultRows], {
+            isPaused: () => isPauseRequested(job.id),
+            isSkipped: () => isSkipRequested(job.id),
+            isCancelled: () => isCancelRequested(job.id),
+            proxySeed: `${job.id}:${searchIndex}:lookup`,
+          }));
         } catch (err: any) {
           const msg = err instanceof Error ? err.message : String(err || "Unknown");
           if (msg === "CANCELLED") {
@@ -337,8 +381,10 @@ async function runCampaignSearches(
       // Drop leads already collected by an earlier search in this job (e.g. Delhi and Central Delhi return the same LinkedIn companies).
       const leadKey = (r: LeadRecord) => (r.sourceUrl || r.mapsUrl || "").toLowerCase().replace(/^https?:\/\/[a-z]{2,3}\.linkedin\.com/, "https://www.linkedin.com").replace(/\/+$/, "") || `${r.name}|${r.address}`.toLowerCase();
       const seenKeys = new Set(rows.map(leadKey));
+      const hint = job.request.keywordHints?.[search.category];
+      const goodCategories = await goodCategoriesSoon;
       const filtered = resultRows.filter(row => {
-        if (!isKeywordAccurate(row, search.category, search.city)) return false;
+        if (!isKeywordAccurate(row, search.category, search.city, hint, goodCategories)) return false;
         const k = leadKey(row);
         if (seenKeys.has(k)) return false;
         seenKeys.add(k);
@@ -427,7 +473,12 @@ export function createJob(request: CampaignRequest, ownerUserId: string | null =
   return job;
 }
 
-export async function runJob(jobId: string, baseUrl: string, resumeState?: PausedJobState): Promise<void> {
+/** Runs a job with its country set for all phone parsing (see runWithCountry in utils/phone.ts). */
+export function runJob(jobId: string, baseUrl: string, resumeState?: PausedJobState): Promise<void> {
+  return runWithCountry(getJob(jobId)?.request?.country, () => runJobInCountry(jobId, baseUrl, resumeState));
+}
+
+async function runJobInCountry(jobId: string, baseUrl: string, resumeState?: PausedJobState): Promise<void> {
   if (inFlightJobs.has(jobId)) return;
 
   const job = getJob(jobId);
@@ -496,10 +547,11 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
       return;
     }
 
-    let finalRows = rows;
+    let finalRows = rows.map(dropUnprovenSite);
     let enrichedCount = 0;
 
     if (freshJob.request.enableEmailEnrichment !== false) {
+      setSkipRequested(jobId, false); // an earlier search skip must not skip enrichment
       updateJob(jobId, {
         status: "running",
         progress: {
@@ -521,7 +573,7 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
         try {
           finalRows = await enrichRows(
             enrichCtx,
-            rows,
+            finalRows,
             { enableEmail: true, enablePhone: true },
             (done, total, enriched) => {
               enrichedCount = enriched;
@@ -542,10 +594,7 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
             0,
             () => isPauseRequested(jobId),
             () => isCancelRequested(jobId),
-            () => {
-               const currentJob = getJob(jobId);
-               return currentJob?.request?.enableEmailEnrichment === false;
-            }
+            () => isEnrichmentSkipped(jobId)
           );
         } finally {
           await enrichCtx.close().catch(() => {});
@@ -556,10 +605,12 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
       }
     }
 
-    finalRows = mergeMasterLeads(finalRows, freshJob.request.country);
+    finalRows = mergeMasterLeads(finalRows, freshJob.request.country).map(rankLeadPhones);
+    // No waste data: a lead with no phone, no email and no LinkedIn page to read a phone from is dropped.
+    finalRows = finalRows.filter(r => r.phone || r.email || r.linkedinUrl || /linkedin\.com\/company\//.test(r.sourceUrl || ""));
 
     finalRows = await Promise.all(finalRows.map(async row => {
-      const wa = verifyWhatsappNumber(row.phone || row.mapsPhone || row.websitePhone, freshJob.request.country);
+      const wa = verifyWhatsappNumber(row.phone, freshJob.request.country);
       let emailStatus = row.emailStatus || "";
       if (row.email && !emailStatus) {
         const ver = await verifyEmailDeliverability(row.email);
@@ -575,6 +626,24 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
 
     if (freshJob.request.whatsappOnly) {
       finalRows = finalRows.filter(row => row.hasWhatsapp === "Yes");
+    }
+
+    let aiNote = "";
+    if (freshJob.request.aiQualityCheck && finalRows.length) {
+      const ai = await aiCheckRows(finalRows, freshJob.request.categories, (done, total) => {
+        updateJob(jobId, {
+          status: "running",
+          progress: {
+            stage: "enriching",
+            message: `AI quality check: ${done}/${total} leads...`,
+            totalPlaces: total, processedPlaces: done, rowsCollected: finalRows.length,
+            enrichedCount, totalRuns: runs.length, processedRuns: runs.length,
+          },
+        });
+      });
+      finalRows = ai.rows;
+      if (ai.summary.error) addJobError(jobId, ai.summary.error);
+      if (ai.summary.checked) aiNote = `AI removed ${ai.summary.no} off-topic.`;
     }
 
     const totalFinalEmails = finalRows.filter(r => Boolean(r.email)).length;
@@ -601,6 +670,7 @@ export async function runJob(jobId: string, baseUrl: string, resumeState?: Pause
       failed > 0 ? `${failed} searches failed.` : "",
       result.skippedDuplicates > 0 ? `${result.skippedDuplicates} dupes.` : "",
       enrichedCount > 0 ? `${enrichedCount} emails found.` : "",
+      aiNote,
     ]
       .filter(Boolean)
       .join(" ");
@@ -658,6 +728,7 @@ export function recoverJobs(): void {
         totalRuns: state.completedRuns.length + state.remainingSearches.length,
         processedRuns: state.completedRuns.length,
         remainingSearches: state.remainingSearches.length,
+        activeMs: Number(job.progress?.activeMs) || 0, // don't count the time the server was down
       },
       error: null,
     });

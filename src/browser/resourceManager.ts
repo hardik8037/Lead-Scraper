@@ -18,6 +18,12 @@ export class ResourceManager {
       return false; // Already retiring
     }
 
+    const maxPages = Number(process.env.BROWSER_RECYCLE_PAGES) || 200;
+    if (((worker as any).pagesOpened ?? 0) >= maxPages) {
+      console.log(`[ResourceManager] Worker ${worker.id} opened ${(worker as any).pagesOpened} pages. Restarting Chrome to free memory.`);
+      return true;
+    }
+
     if (worker.getRequestsServed() >= this.maxRequests) {
       console.log(`[ResourceManager] Worker ${worker.id} reached request limit (${this.maxRequests}). Retiring.`);
       return true;

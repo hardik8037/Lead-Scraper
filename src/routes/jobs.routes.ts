@@ -9,7 +9,7 @@ import { clearAllJobStates } from "../storage/jobPersist";
 import { toCampaignRequest, requestSearchCount } from "../modules/campaigns/campaignInputs";
 import { createJob, runJob } from "../modules/jobs/job.service";
 import { toListItem } from "../modules/jobs/job.presenter";
-import { clearJobDedup, getReEnrichStatus, startReEnrich, getLinkedInTargets, saveLinkedInPhone } from "../modules/jobs/jobTools";
+import { clearJobDedup, getReEnrichStatus, startReEnrich, getLinkedInTargets, saveLinkedInPhone, deleteJobs, startAiCheck, getAiCheckStatus } from "../modules/jobs/jobTools";
 import { extractPhoneFromText } from "../scraper/linkedinScraper";
 
 export function registerJobRoutes(app: Express): void {
@@ -31,6 +31,13 @@ export function registerJobRoutes(app: Express): void {
       await clearAllJobStates();
     }
     res.json({ ok: true });
+  });
+
+  // Delete selected jobs (and their export files). Body: { ids: string[], clearDedup?: boolean }
+  app.post("/api/jobs/delete", requireAuthOrApiKey, async (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter((x: unknown) => typeof x === "string").slice(0, 500) : [];
+    if (!ids.length) { res.status(400).json({ error: "ids required." }); return; }
+    res.json(await deleteJobs(ids, req.auth?.userId, req.body?.clearDedup === true));
   });
 
   app.delete("/api/jobs/clear", requireAuthOrApiKey, async (req, res) => {
@@ -223,6 +230,23 @@ export function registerJobRoutes(app: Express): void {
     const job = getJob(req.params.id, req.auth?.userId);
     if (!job) { res.status(404).json({ error: "Not found." }); return; }
     res.json(getReEnrichStatus(job.id));
+  });
+
+  // AI quality check (NVIDIA) on an existing job's leads.
+  app.post("/api/jobs/:id/ai-check", requireAuthOrApiKey, (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) { res.status(404).json({ error: "Not found." }); return; }
+    try {
+      res.json(startAiCheck(job.id));
+    } catch (e) {
+      res.status(400).json({ error: e instanceof Error ? e.message : "Failed." });
+    }
+  });
+
+  app.get("/api/jobs/:id/ai-check", requireAuthOrApiKey, (req, res) => {
+    const job = getJob(req.params.id, req.auth?.userId);
+    if (!job) { res.status(404).json({ error: "Not found." }); return; }
+    res.json(getAiCheckStatus(job.id));
   });
 
   // LinkedIn leads of a job, for the extension to read the Phone field in the user's logged-in Chrome.

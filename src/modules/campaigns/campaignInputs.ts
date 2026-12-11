@@ -10,6 +10,7 @@ export function toCampaignRequest(body: Record<string, unknown>): CampaignReques
   const categories = uniq([...sanitizeList(body.categories), ...sanitizeList(body.category)]);
   const cities = uniq([...sanitizeList(body.cities), ...sanitizeList(body.city)]);
   const country = sanitize(body.country, 100) || undefined;
+  const states = uniq(sanitizeList(body.states)).slice(0, 100);
   const campaignName = sanitize(body.campaignName, 200) || undefined;
   const sources = uniq([...sanitizeList(body.sources), ...sanitizeList(body.source)]);
   if (sources.length === 0) sources.push("google_maps");
@@ -19,9 +20,17 @@ export function toCampaignRequest(body: Record<string, unknown>): CampaignReques
   const webhookUrl = sanitize(body.webhookUrl, 500) || null;
   const maxPerSearch = Math.max(10, Math.min(1000, Number(body.maxPerSearch || body.maxPerCity || body.maxResults || CFG.MAX_PER_RUN)));
   const whatsappOnly = body.whatsappOnly === true || body.whatsappOnly === "true";
+  const keywordHints: Record<string, string> = {};
+  if (body.keywordHints && typeof body.keywordHints === "object") {
+    for (const [k, v] of Object.entries(body.keywordHints as Record<string, unknown>).slice(0, 200)) {
+      const key = sanitize(k, 80), val = sanitize(v, 300);
+      if (key && val && categories.includes(key)) keywordHints[key] = val;
+    }
+  }
+  const aiQualityCheck = body.aiQualityCheck === true || body.aiQualityCheck === "true";
 
   if (!categories.length || !cities.length) return null;
-  return { campaignName, categories, cities, country, sources, enableEmailEnrichment, enablePhoneEnrichment, webhookUrl, maxPerSearch, whatsappOnly };
+  return { campaignName, categories, cities, country, states: states.length ? states : undefined, sources, enableEmailEnrichment, enablePhoneEnrichment, webhookUrl, maxPerSearch, whatsappOnly, aiQualityCheck, keywordHints: Object.keys(keywordHints).length ? keywordHints : undefined };
 }
 
 export function toSearchRequests(request: CampaignRequest): SearchRequest[] {

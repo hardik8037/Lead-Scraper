@@ -78,7 +78,12 @@ const requestFallback: CampaignRequest = {
   webhookUrl: null,
 };
 
-function rowToJob(row: Row, includePayloads: boolean = true): ScrapeJob {
+/**
+ * includePayloads=false: list view, never merges or builds CSV (a running job's partial result is just counted).
+ * synthesizePartial=false: raw stored result, used by updateJob so progress writes don't re-merge and
+ * re-save every collected row (that ran on each progress tick and heated the machine).
+ */
+function rowToJob(row: Row, includePayloads: boolean = true, synthesizePartial: boolean = true): ScrapeJob {
   const request = parseJson<CampaignRequest & { source?: string }>(row.request_json, requestFallback);
   // Backwards compatibility for older jobs
   if (!request.sources && request.source) {
@@ -87,7 +92,15 @@ function rowToJob(row: Row, includePayloads: boolean = true): ScrapeJob {
   const resumeState = parseJson<PausedJobState | null>(row.resume_state_json, null);
   let result = parseJson<ScrapeJobResult | null>(row.result_json, null);
 
-  if (resumeState && resumeState.collectedRows && resumeState.collectedRows.length > 0) {
+  const collectedCount = (resumeState as any)?.collectedCount ?? resumeState?.collectedRows?.length ?? 0;
+  if (synthesizePartial && !includePayloads && resumeState && collectedCount > 0 && (!result || ["running", "paused", "queued"].includes(row.status))) {
+    result = {
+      query: row.query, count: collectedCount, skippedDuplicates: 0, enrichedCount: 0, rows: [], csv: "",
+      downloadName: `partial-${row.id.slice(0, 8)}.csv`, runs: resumeState.completedRuns || [],
+      files: { csvUrl: "", jsonUrl: "" }, fullCount: collectedCount,
+      fullDownloadName: `partial-${row.id.slice(0, 8)}-full.csv`, fullFiles: { csvUrl: "", jsonUrl: "" },
+    };
+  } else if (synthesizePartial && includePayloads && resumeState && resumeState.collectedRows && resumeState.collectedRows.length > 0) {
     if (!result || row.status === "running" || row.status === "paused" || row.status === "queued" || resumeState.collectedRows.length > (result.rows?.length || 0)) {
       const mergedRows = mergeMasterLeads(resumeState.collectedRows, request.country);
       const dupes = Math.max(0, resumeState.collectedRows.length - mergedRows.length);
@@ -168,10 +181,20 @@ export function getJob(id: string, ownerUserId?: string | null): ScrapeJob | nul
   return row ? rowToJob(row) : null;
 }
 
+// List query: SQLite strips the big parts (rows, CSV text, collected rows) so they are never sent to Node.
+const LIST_SELECT = `SELECT id, owner_user_id, status, request_json, query, created_at, updated_at,
+  json_remove(progress_json, '$.latestRows') AS progress_json,
+  CASE WHEN result_json IS NULL THEN NULL ELSE json_remove(result_json, '$.rows', '$.csv', '$.fullCsv') END AS result_json,
+  error_log_json, error, pause_requested,
+  CASE WHEN resume_state_json IS NULL THEN NULL ELSE json_object(
+    'completedRuns', json_extract(resume_state_json, '$.completedRuns'),
+    'collectedCount', json_array_length(resume_state_json, '$.collectedRows')) END AS resume_state_json,
+  skip_requested, cancel_requested FROM jobs`;
+
 export function listJobs(ownerUserId?: string | null): ScrapeJob[] {
   const rows = typeof ownerUserId === "string"
-    ? db.prepare("SELECT * FROM jobs WHERE owner_user_id = ? ORDER BY updated_at DESC").all(ownerUserId) as Row[]
-    : db.prepare("SELECT * FROM jobs ORDER BY updated_at DESC").all() as Row[];
+    ? db.prepare(`${LIST_SELECT} WHERE owner_user_id = ? ORDER BY updated_at DESC`).all(ownerUserId) as Row[]
+    : db.prepare(`${LIST_SELECT} ORDER BY updated_at DESC`).all() as Row[];
   return rows.map(row => rowToJob(row, false));
 }
 
@@ -179,12 +202,27 @@ export function updateJob(
   id: string,
   update: Partial<Omit<ScrapeJob, "id" | "ownerUserId" | "createdAt" | "request" | "query">>,
 ): ScrapeJob | null {
-  const existing = getJob(id);
+  const raw = db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as Row | undefined;
+  const existing = raw ? rowToJob(raw, true, false) : null;
   if (!existing) return null;
+  // Active running time: add the gap since the last save only while the job was running
+  // (paused/queued time is not counted). Gaps are capped so a crash/restart doesn't add hours.
+  const nowMs = Date.now();
+  let activeMs = Number(existing.progress?.activeMs) || 0;
+  // Measure from activeAt (last time running time was counted), not updatedAt: other small writes
+  // (resume state, pause/skip flags) bump updatedAt and would otherwise drop that time.
+  const lastCounted = existing.progress?.activeAt || existing.updatedAt;
+  if (update.progress?.activeMs === undefined && existing.status === "running") {
+    const gap = nowMs - new Date(lastCounted).getTime();
+    if (gap > 0) activeMs += Math.min(gap, 15 * 60_000);
+  }
+  const mergedProgress = update.progress ? { ...existing.progress, ...update.progress } : { ...existing.progress };
+  if (update.progress?.activeMs === undefined) mergedProgress.activeMs = activeMs;
+  mergedProgress.activeAt = new Date(nowMs).toISOString();
   const next: ScrapeJob = {
     ...existing,
     ...update,
-    progress: update.progress ? { ...existing.progress, ...update.progress } : existing.progress,
+    progress: mergedProgress,
     errorLog: update.errorLog ?? existing.errorLog,
     updatedAt: new Date().toISOString(),
   };
@@ -314,12 +352,27 @@ export function clearAllJobs(ownerUserId?: string | null): void {
   }
 }
 
+export function deleteJobRows(ids: string[]): number {
+  if (!ids.length) return 0;
+  const stmt = db.prepare("DELETE FROM jobs WHERE id = ?");
+  let n = 0;
+  for (const id of ids) n += stmt.run(id).changes;
+  return n;
+}
+
 export function clearAllErrorLogs(ownerUserId?: string | null): void {
   if (typeof ownerUserId === "string") {
     db.prepare("UPDATE jobs SET error_log_json = '[]', error = NULL WHERE owner_user_id = ?").run(ownerUserId);
   } else {
     db.prepare("UPDATE jobs SET error_log_json = '[]', error = NULL").run();
   }
+}
+
+/** Cheap check for polling: getJob() re-merges every collected lead (over 1 s on big jobs), which froze the server during enrichment. */
+export function isEnrichmentSkipped(id: string): boolean {
+  const row = db.prepare("SELECT json_extract(request_json, '$.enableEmailEnrichment') AS v, skip_requested AS s FROM jobs WHERE id = ?")
+    .get(id) as { v: number | null; s: number } | undefined;
+  return row?.v === 0 || Boolean(row?.s);
 }
 
 export function skipEmailEnrichment(id: string): boolean {

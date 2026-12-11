@@ -20,6 +20,10 @@ export const SYNONYMS: Record<string, string[]> = {
   developer: ["software", "programmer", "coder", "tech", "web", "it "],
   doctor: ["clinic", "hospital", "healthcare", "medical", "physician", "health", "dental", "dentist"],
   dentist: ["dental", "orthodont", "teeth", "tooth"],
+  jewel: ["goldsmith", "silversmith", "gold dealer", "silver dealer", "diamond dealer", "ornaments", "saraf", "zaveri"],
+  gym: ["fitness"],
+  salon: ["beauty parlour", "beauty parlor", "hairdresser", "barber", "spa"],
+  lawyer: ["advocate", "attorney", "law firm", "legal"],
   restaurant: ["cafe", "dining", "food", "hotel", "kitchen", "bistro", "eatery"],
 };
 
@@ -41,32 +45,81 @@ function has(text: string, term: string): boolean {
   return new RegExp(`(^|[^a-z])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i").test(text);
 }
 
+/* ---------- spelling and word forms ---------- */
+
+const SPELLING: Array<[RegExp, string]> = [
+  [/^jewel.*/, "jewel"], [/^tyre/, "tire"], [/^centre/, "center"], [/^theatre/, "theater"], [/^fibre/, "fiber"],
+  [/^colour/, "color"], [/^aluminium/, "aluminum"], [/^mould/, "mold"], [/^parlour/, "parlor"], [/^grey/, "gray"],
+  [/^licen[cs]e/, "license"], [/^catalogue/, "catalog"], [/^organis/, "organiz"],
+];
+const american = (w: string) => { for (const [re, to] of SPELLING) if (re.test(w)) return w.replace(re, to); return w; };
+/** Common start of a word's forms: jewellery/jewelry/jeweller -> jewel, plumber/plumbing -> plumb, tyres -> tire. */
+function root(word: string): string {
+  let w = american(word.toLowerCase());
+  if (/ies$/.test(w) && w.length > 5) w = w.slice(0, -3) + "y";
+  else if (/[^s]s$/.test(w) && w.length > 4) w = w.slice(0, -1);
+  if (/(graphy|grapher)$/.test(w)) return w.replace(/(y|er)$/, "");
+  for (const [suffix, min] of [["ing", 4], ["er", 5], ["or", 5], ["ist", 4]] as Array<[string, number]>) {
+    if (w.endsWith(suffix) && w.length - suffix.length >= min) return w.slice(0, -suffix.length);
+  }
+  return w;
+}
+const inOneSpelling = (text: string) => text.replace(/[a-z]+/g, american);
+
+// Say what kind of outlet it is, not what it sells: "store" in "jewellery store" must not let in a clothing store.
+const GENERIC = new Set(["store", "shop", "showroom", "brand", "manufacturer", "manufacturing", "maker", "designer", "design", "wholesaler",
+  "wholesale", "retailer", "retail", "dealer", "merchant", "supplier", "distributor", "exporter", "center", "centre", "expert", "specialist", "contractor",
+  "consultant", "consulting", "studio", "outlet", "mall", "market", "house", "firm", "business", "office", "industry", "factory", "trader", "seller"]);
+// Only narrow the main word ("gold jewellery"); ignored when a main word is left.
+const QUALIFIER = new Set(["gold", "silver", "diamond", "bridal", "fashion", "imitation", "artificial", "temple", "luxury", "designer", "custom", "handmade", "antique", "organic", "kids", "men", "women", "lab", "grown", "traditional", "wedding", "premium"]);
+const singular = (w: string) => (/[^s]s$/.test(w) ? w.slice(0, -1) : w);
+function mainWords(words: string[]): string[] {
+  const noGeneric = words.filter(w => !GENERIC.has(w) && !GENERIC.has(singular(w)));
+  const main = noGeneric.filter(w => !QUALIFIER.has(w) && !QUALIFIER.has(singular(w)));
+  return main.length ? main : noGeneric.length ? noGeneric : words;
+}
+
+const VAGUE = new Set(["digital", "web", "online", "social", "media", "full", "general", "home", "commercial", "residential"]);
+
 const CITY_STOP = new Set(["central", "north", "south", "east", "west", "new", "old", "city", "district", "greater", "urban", "rural"]);
+
+// Renamed cities: Google may show either name.
+const RENAMED = [["ahmednagar", "ahmadnagar", "ahilyanagar", "ahilya nagar"], ["sambhajinagar", "aurangabad", "sambhaji nagar"], ["osmanabad", "dharashiv"],
+  ["bangalore", "bengaluru"], ["gurgaon", "gurugram"], ["mysore", "mysuru"], ["mangalore", "mangaluru"], ["belgaum", "belagavi"], ["allahabad", "prayagraj"],
+  ["baroda", "vadodara"], ["calicut", "kozhikode"], ["cochin", "kochi"], ["trivandrum", "thiruvananthapuram"], ["pondicherry", "puducherry"], ["nashik", "nasik"]];
 
 function inCity(address: string, city: string): boolean {
   if (!address || !city) return true; // no address -> cannot judge, keep
   const cityTokens = city.toLowerCase().split(/[^a-z]+/).filter(t => t.length > 2 && !CITY_STOP.has(t));
   if (!cityTokens.length) return true;
   const a = address.toLowerCase();
-  return cityTokens.some(t => a.includes(t));
+  return cityTokens.some(t => a.includes(t) || (RENAMED.find(g => g.includes(t)) || []).some(n => a.includes(n)));
 }
 
-export function isKeywordAccurate(lead: LeadRecord, targetKeyword: string, city?: string): boolean {
+// Too generic to prove anything when they come from a keyword's English meaning.
+const HINT_STOP = new Set(["shop", "shops", "store", "stores", "center", "centre", "place", "business", "office", "work", "works", "romanized"]);
+
+/** `categories` = Google Maps category names that fit the keyword (from aiTerms.ts). `hint` = English meaning of a local-language or AI-suggested keyword (Maps categories are in English). */
+export function isKeywordAccurate(lead: LeadRecord, targetKeyword: string, city?: string, hint?: string, categories: string[] = []): boolean {
   if (!lead || !lead.name) return false;
   if (JUNK_NAME.test(lead.name)) return false;
+  if (lead.source === "Overture Maps") return true; // overture.ts already matched the category and city
 
   // Directory leads have category = the search keyword, so it proves nothing. Only Maps has a real category.
   // LinkedIn leads carry a real industry and About text from the company page.
-  const realCategory = lead.source === "Google Maps"
+  const realCategory = (lead.source || "").startsWith("Google Maps")
     ? (lead.category || "")
     : lead.source === "LinkedIn"
     ? `${lead.industry || ""} ${lead.about || ""}`
     : "";
-  const text = ` ${lead.name} ${realCategory} `.toLowerCase();
+  const text = inOneSpelling(` ${lead.name} ${realCategory} `.toLowerCase());
 
-  const core = tokens(targetKeyword || "");
-  if (core.length) {
-    const matched = core.some(tok => has(text, tok) || (SYNONYMS[tok] || []).some(s => has(text, s)));
+  const core = [...new Set([...mainWords(tokens(targetKeyword || "")), ...mainWords(tokens(hint || "").filter(t => !HINT_STOP.has(t)))])];
+  const knownCategory = Boolean(realCategory) && lead.source !== "LinkedIn" && categories.some(c => c.toLowerCase() === realCategory.trim().toLowerCase());
+  // Directory leads are judged by name alone, so vague words ("digital" in "Digital City Printing") are not enough.
+  const strong = realCategory ? core : core.filter(t => !VAGUE.has(t));
+  if (core.length && !knownCategory) {
+    const matched = (strong.length ? strong : core).some(tok => has(text, tok) || has(text, root(tok)) || (SYNONYMS[tok] || SYNONYMS[root(tok)] || []).some(s => has(text, american(s))));
     if (!matched) return false;
   }
 

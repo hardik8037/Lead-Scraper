@@ -30,9 +30,9 @@ const fmtTime = v => {
 const slugify = v => String(v || "leads").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const esc = v => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-function elapsed(startIso) {
+function elapsed(startIso, endIso) {
   if (!startIso) return "-";
-  const ms = Date.now() - new Date(startIso).getTime();
+  const ms = (endIso ? new Date(endIso).getTime() : Date.now()) - new Date(startIso).getTime();
   if (ms < 0) return "-";
   const s = Math.floor(ms / 1000);
   const m = Math.floor(s / 60);
@@ -42,34 +42,87 @@ function elapsed(startIso) {
   return `${s}s`;
 }
 
+/* Live time-left for a running job.
+ * Pace = real seconds per finished search, measured while this dashboard watches the job
+ * (kept in localStorage, reset after a pause so paused time is not counted).
+ * Before the first search finishes, falls back to the source-based estimate (estimateFor). */
+const PACE_KEY = "jobPace.v1";
+let paceStore = (() => { try { return JSON.parse(localStorage.getItem(PACE_KEY) || "{}"); } catch { return {}; } })();
+function savePace() { try { localStorage.setItem(PACE_KEY, JSON.stringify(paceStore)); } catch {} }
+
+function trackPace(job) {
+  const p = job.progress || {};
+  const done = Number(p.processedRuns ?? 0);
+  const now = Date.now();
+  let r = paceStore[job.id];
+  if (job.status !== "running") {
+    if (r) { r.stale = true; savePace(); }
+    return null;
+  }
+  if (!r || r.stale || done < r.firstDone) {
+    r = paceStore[job.id] = { firstAt: now, firstDone: done, lastDone: done, lastAt: now };
+    savePace();
+  } else if (done !== r.lastDone) {
+    r.lastDone = done; r.lastAt = now; savePace();
+  }
+  return r;
+}
+
+/** True while an active job still has website checks (email enrichment) ahead or in progress. */
+function canSkipEnrichment(job) {
+  if (!["running", "queued", "paused"].includes(job.status) || !job.request || job.request.enableEmailEnrichment === false) return false;
+  const p = job.progress || {};
+  return p.stage !== "saving-export" && !/^AI quality check/.test(p.message || "");
+}
+const skipEnrichBtn = job => canSkipEnrichment(job)
+  ? `<button class="btn btn-secondary btn-sm" data-skip-enrich="${esc(job.id)}" title="Don't check business websites. Details already found are kept."><span class="btn-label">⏭ Skip enrichment</span></button>` : "";
+
+/** Time the job has actually been running (paused time excluded), from progress.activeMs + time since last save. */
+function activeRunMs(job) {
+  const p = job.progress || {};
+  if (p.activeMs === undefined || p.activeMs === null) return null;
+  let ms = Number(p.activeMs) || 0;
+  const since = p.activeAt || job.updatedAt;
+  if (job.status === "running" && since) ms += Math.min(Math.max(0, Date.now() - new Date(since).getTime()), 15 * 60000);
+  return ms;
+}
+function fmtMs(ms) {
+  const s = Math.floor(ms / 1000), m = Math.floor(s / 60), h = Math.floor(m / 60);
+  if (h > 0) return `${h}h ${m % 60}m`;
+  if (m > 0) return `${m}m ${s % 60}s`;
+  return `${s}s`;
+}
+
 function estimateEta(job) {
   const p = job.progress || {};
-  const total = Number(p.totalRuns ?? p.totalPlaces ?? 0);
-  const done = Number(p.processedRuns ?? p.processedPlaces ?? 0);
-  if (!total || !done || job.status !== "running") return "";
-
-  const remainingSteps = total - done;
-  if (remainingSteps <= 0) return "Finishing up...";
+  const total = Number(p.totalRuns ?? 0);
+  const done = Number(p.processedRuns ?? 0);
+  const r = trackPace(job);
+  if (!r || !total) return "";
+  const remaining = total - done;
+  if (remaining <= 0) return "Finishing up (merging & enrichment)...";
 
   const now = Date.now();
-  const startedAt = job.updatedAt ? new Date(job.updatedAt).getTime() : new Date(job.createdAt).getTime();
-  const elapsedMs = Math.max(1000, now - startedAt);
-
-  let stepMs = elapsedMs / done;
-  if (!Number.isFinite(stepMs) || stepMs > 15000 || stepMs < 1000) {
-    stepMs = 3000;
+  const finishedSinceWatch = r.lastDone - r.firstDone;
+  let perRun, basis;
+  if (finishedSinceWatch >= 1) {
+    perRun = (r.lastAt - r.firstAt) / finishedSinceWatch / 1000;
+    basis = "current pace";
+    // Blend with the source-based estimate until a few searches have finished.
+    const req = job.request || {};
+    const plan = estimateFor({ kws: req.categories || [], ci: 1, srcs: expandSources(req.sources, req.country), maxLeads: req.maxPerSearch || 500, enrich: req.enableEmailEnrichment || req.enablePhoneEnrichment });
+    const planPerRun = plan.seconds / Math.max(1, (req.categories || []).length);
+    if (finishedSinceWatch < 3 && planPerRun > 0) perRun = (perRun * finishedSinceWatch + planPerRun) / (finishedSinceWatch + 1);
+  } else {
+    const req = job.request || {};
+    const plan = estimateFor({ kws: req.categories || [], ci: 1, srcs: expandSources(req.sources, req.country), maxLeads: req.maxPerSearch || 500, enrich: req.enableEmailEnrichment || req.enablePhoneEnrichment });
+    perRun = plan.seconds / Math.max(1, (req.categories || []).length);
+    basis = "rough estimate";
   }
-
-  const remainingMs = remainingSteps * stepMs;
-  const remSeconds = Math.round(remainingMs / 1000);
-  const remMinutes = Math.round(remSeconds / 60);
-
-  if (remMinutes < 1) return `ETA: ~${remSeconds}s remaining`;
-  if (remMinutes < 60) return `ETA: ~${remMinutes}m remaining`;
-
-  const remHours = Math.floor(remMinutes / 60);
-  const leftMins = remMinutes % 60;
-  return `ETA: ~${remHours}h ${leftMins}m remaining`;
+  if (!Number.isFinite(perRun) || perRun <= 0) return "";
+  const inCurrent = Math.min((now - r.lastAt) / 1000, perRun * 0.9); // time already spent on the running search
+  const left = Math.max(30, remaining * perRun - inCurrent);
+  return `~${fmtDuration(left)} left (${basis})`;
 }
 
 /* ─── Element cache ─────────────────────────────────────────────────────── */
@@ -94,7 +147,7 @@ function cacheEls() {
     "search-plan", "run-campaign-btn", "save-schedule-btn",
     "active-jobs-grid", "activity-feed",
     "bulk-pause-btn", "bulk-cancel-btn", "bulk-resume-btn",
-    "jobs-loading", "jobs-list", "jobs-status-filter", "jobs-search-input", "export-all-btn",
+    "jobs-loading", "jobs-list", "jobs-select-all", "delete-selected-jobs-btn", "jobs-status-filter", "jobs-search-input", "export-all-btn",
     "schedule-loading", "schedule-list",
     "logs-feed", "logs-search-input", "logs-job-filter", "copy-logs-btn",
     "toast",
@@ -252,6 +305,8 @@ async function fetchCities(countryCode, stateCode) {
     const res = await api.getCities(countryCode, stateCode);
     if (res.cities?.length) {
       locationCache.cities[key] = res.cities;
+      locationCache.prominent = locationCache.prominent || {};
+      locationCache.prominent[key] = res.prominent || [];
       return locationCache.cities[key];
     }
   } catch {}
@@ -434,10 +489,12 @@ async function handleStateChange() {
   const combinedCities = [...new Set(citiesArray.flat())];
   locationCache.currentCities = combinedCities;
 
-  const top30 = combinedCities.slice(0, 30 * allStateCodes.length);
-  state.selectedCities = new Set(top30);
+  // Auto-select major cities sized to the keyword (citiesForKeywords), never the first 30 A-Z.
+  userPickedCities = false;
+  state.selectedCities = new Set(allStateCodes.flatMap(code => citiesForKeywords((locationCache.prominent || {})[`${cc}_${code}`] || [])));
   renderCities();
   updatePlan();
+  scheduleBestCities(); // then swap in the cities that fit the keywords
 }
 
 function renderCities() {
@@ -469,11 +526,14 @@ function renderCities() {
   selectedStateCodes.forEach(code => {
     const sObj = statesList.find(s => (s.code || s.name) === code);
     const sName = sObj ? sObj.name : code;
-    const stateChecked = sc.has(sName);
-    const stateLabel = `Entire Region (${sName})`;
+    // "Entire Region" = tick/untick every city of that state (not one state-wide search).
+    const stCities = (locationCache.cities || {})[`${cc}_${code}`] || [];
+    const nSel = stCities.filter(c => sc.has(c)).length;
+    const stateChecked = stCities.length > 0 && nSel === stCities.length;
+    const stateLabel = `Entire Region (${sName}) · ${nSel}/${stCities.length}`;
 
     if (!q || stateLabel.toLowerCase().includes(q)) {
-      stateHeadersHtml += `<label class="city-item" style="border-color:var(--primary);font-weight:bold"><input type="checkbox" data-city="${esc(sName)}" ${stateChecked ? "checked" : ""}><span>${esc(stateLabel)}</span></label>`;
+      stateHeadersHtml += `<label class="city-item region-item" style="border-color:var(--primary);font-weight:bold"><input type="checkbox" data-region="${esc(code)}" ${stateChecked ? "checked" : ""} ${nSel && !stateChecked ? 'data-partial="1"' : ""}><span>${esc(stateLabel)}</span></label>`;
     }
   });
 
@@ -485,9 +545,114 @@ function renderCities() {
   els["city-list"].innerHTML = stateHeadersHtml + vis.map(c =>
     `<label class="city-item"><input type="checkbox" data-city="${esc(c)}" ${sc.has(c) ? "checked" : ""}><span>${esc(c)}</span></label>`
   ).join("");
+  els["city-list"].querySelectorAll("[data-partial]").forEach(i => { i.indeterminate = true; });
+}
+
+/* ─── AI keyword suggestions (country/state aware, local languages) ─── */
+function setCategoryList(list) {
+  els["category-input"].value = list.join("\n");
+  els["category-input"].dispatchEvent(new Event("input", { bubbles: true }));
+}
+function syncSuggestChips() {
+  const have = new Set(categories().map(c => c.toLowerCase()));
+  document.querySelectorAll("#kw-suggest-panel [data-kw]").forEach(b => b.classList.toggle("added", have.has(b.dataset.kw.toLowerCase())));
+}
+// English meaning of each suggested keyword; sent with the job so the relevance filter can match English Maps categories.
+let kwHints = (() => { try { return JSON.parse(localStorage.getItem("kwHints.v1") || "{}"); } catch { return {}; } })();
+function rememberKwHint(k, hint) { kwHints[k.toLowerCase()] = String(hint).slice(0, 300); try { localStorage.setItem("kwHints.v1", JSON.stringify(kwHints)); } catch {} }
+function keywordHintsFor(list) {
+  const out = {};
+  list.forEach(k => { const h = kwHints[k.toLowerCase()]; if (h) out[k] = h; });
+  return out;
+}
+
+async function suggestKeywordsUI() {
+  const btn = $("kw-suggest-btn"), panel = $("kw-suggest-panel");
+  if (!state.aiCheck) { showToast("Keyword suggestions need NVIDIA_API_KEY in .env (restart the server after adding it)."); return; }
+  const kws = categories();
+  if (!kws.length) { showToast("Type at least one keyword first."); els["category-input"].focus(); return; }
+  const cc = els["country-select"]?.value || "";
+  const country = cc ? ((locationCache.countries || []).find(c => c.code === cc)?.name || cc) : "";
+  const stList = (locationCache.states || {})[cc] || [];
+  const states = Array.from(state.selectedStates || []).map(code => stList.find(s => (s.code || s.name) === code)?.name || code);
+  btn.disabled = true; btn.textContent = "✨ Thinking... (up to 1 min)";
+  try {
+    const { groups } = await api.suggestKeywords({ keywords: kws, country, states });
+    groups.forEach(g => g.keywords.forEach(k => rememberKwHint(k.text, [k.hint, ...kws].filter(Boolean).join(" "))));
+    const where = states.length ? `${states.slice(0, 3).join(", ")}${states.length > 3 ? ` +${states.length - 3}` : ""}, ${country}` : (country || "your area");
+    panel.innerHTML = `<div class="kw-suggest-head"><strong>Suggestions for ${esc(where)}</strong><span>Click to add or remove</span></div>` +
+      groups.map((g, gi) => `
+        <div class="kw-group">
+          <div class="kw-group-head"><span>${esc(g.label)}</span><button type="button" class="link-btn" data-kw-all="${gi}">Add all</button></div>
+          <div class="kw-chips">${g.keywords.map(k => `<button type="button" class="kw-chip" data-kw="${esc(k.text)}" lang="${esc(g.lang)}" title="${esc(k.hint || "")}">${esc(k.text)}${k.hint && k.hint !== k.text ? `<small>${esc(k.hint)}</small>` : ""}</button>`).join("")}</div>
+        </div>`).join("");
+    panel.classList.remove("hidden");
+    syncSuggestChips();
+  } catch (e) {
+    showToast(e.message || "Could not get suggestions.");
+  } finally {
+    btn.disabled = false; btn.textContent = "✨ Suggest keywords";
+  }
 }
 
 function categories() { return els["category-input"].value.split(/[\n,]/).map(v => v.trim()).filter(Boolean); }
+
+/* Keyword-based city auto-select. Major cities come biggest-first from the server.
+ * B2B / niche keywords live in big business hubs -> fewer, larger cities.
+ * Everyday local businesses exist in every town -> more cities, including mid-size ones. */
+const B2B_RE = /software|\bit\b|saas|web|app develop|digital|marketing|seo|advertis|branding|agency|consult|tech|cloud|data|\bai\b|startup|fintech|staffing|recruit|outsourc|bpo|accounting|chartered|\bca\b|law firm|lawyer|advocate|architect|interior design|real estate developer|builder|manufactur|exporter|importer|wholesale|distributor|logistics|freight|import|export|investment|insurance broker|private equity|venture/i;
+const LOCAL_RE = /restaurant|cafe|bakery|salon|spa|barber|gym|fitness|yoga|plumb|electric|carpent|paint|clean|pest|laundry|tailor|repair|mechanic|garage|tyre|tire|towing|roadside|car wash|dentist|dental|doctor|clinic|hospital|pharmacy|chemist|physio|vet|pet|school|tuition|coaching|daycare|grocery|supermarket|store|shop|boutique|jewel|optical|hotel|guest house|florist|caterer|wedding|photograph|driving school|real estate agent|property dealer|travel agent|courier|hardware/i;
+
+function citiesForKeywords(majors) {
+  return majors.slice(0, 30); // first fill; the AI then swaps in the 30 best for the keywords (pickBestCities)
+}
+
+let userPickedCities = false; // stop auto-select once the user ticks cities by hand
+
+/* Best cities for the keywords: AI picks per state (server caches it), replacing the population list. */
+let bestCitiesSeq = 0, bestCitiesTimer = null;
+async function pickBestCities(manual = false) {
+  const cc = els["country-select"]?.value;
+  const codes = Array.from(state.selectedStates || []);
+  const kws = categories();
+  const note = $("city-ai-note");
+  if (!cc || !codes.length) { if (manual) showToast("Pick a country and state first."); return; }
+  if (!manual && userPickedCities) return;
+  if (!kws.length || !state.aiCheck) {
+    if (manual) showToast(!kws.length ? "Type at least one keyword first." : "Needs NVIDIA_API_KEY in .env (then restart the server).");
+    note?.classList.add("hidden");
+    return;
+  }
+  const seq = ++bestCitiesSeq;
+  if (note) { note.textContent = "✨ Picking the best cities for your keywords (about 30-40 s per new state)..."; note.classList.remove("hidden"); }
+  try {
+    const r = await api.bestCities({ keywords: kws, country: cc, states: codes, count: 30 });
+    if (seq !== bestCitiesSeq || (!manual && userPickedCities)) return;
+    state.selectedCities = new Set(codes.flatMap(c => (r.picks || {})[c] || []));
+    renderCities();
+    updatePlan();
+    if (note) note.textContent = r.ai
+      ? `✨ ${state.selectedCities.size} cities picked for: ${kws.slice(0, 3).join(", ")}${kws.length > 3 ? ` +${kws.length - 3} more` : ""}`
+      : "Biggest cities selected (AI couldn't pick this time).";
+  } catch {
+    if (seq === bestCitiesSeq && note) note.textContent = "Couldn't pick by keyword; the biggest cities are selected.";
+  }
+}
+function scheduleBestCities() {
+  clearTimeout(bestCitiesTimer);
+  bestCitiesTimer = setTimeout(() => pickBestCities(false), 1500);
+}
+
+function autoSelectCities() {
+  if (userPickedCities) return;
+  const cc = els["country-select"]?.value;
+  const codes = Array.from(state.selectedStates || []);
+  if (!cc || !codes.length) return;
+  const picked = codes.flatMap(code => citiesForKeywords((locationCache.prominent || {})[`${cc}_${code}`] || []));
+  state.selectedCities = new Set(picked);
+  renderCities();
+  updatePlan();
+}
 function cities() {
   const selected = Array.from(state.selectedCities);
   const cc = els["country-select"]?.value;
@@ -521,13 +686,58 @@ function payload() {
     categories: categories(),
     cities: cities(),
     country: els["country-select"]?.value || undefined,
+    states: Array.from(state.selectedStates || []),
     sources: Array.from(document.querySelectorAll('#source-options-list input[type="checkbox"]:checked')).map(cb => cb.value).length ? Array.from(document.querySelectorAll('#source-options-list input[type="checkbox"]:checked')).map(cb => cb.value) : ["google_maps"],
     enableEmailEnrichment: Boolean(els["toggle-email"]?.checked),
     enablePhoneEnrichment: Boolean(els["toggle-phone"]?.checked),
     whatsappOnly: Boolean(els["toggle-whatsapp-only"]?.checked),
+    keywordHints: keywordHintsFor(categories()),
+    aiQualityCheck: Boolean($("toggle-ai-check")?.checked && state.aiCheck),
     webhookUrl: els["webhook-input"].value.trim() || undefined,
     maxPerSearch: Number.isFinite(maxVal) && maxVal > 0 ? maxVal : 500,
   };
+}
+
+/** Re-run: fill the New Campaign form with an old job's settings so it can be edited and started again. */
+async function prefillCampaignForm(req) {
+  setTab("campaign");
+  if (els["campaign-name"]) els["campaign-name"].value = req.campaignName || "";
+  els["category-input"].value = (req.categories || []).join("\n");
+  Object.entries(req.keywordHints || {}).forEach(([k, h]) => rememberKwHint(k, h));
+  if (els["toggle-email"]) els["toggle-email"].checked = req.enableEmailEnrichment !== false;
+  if (els["toggle-phone"]) els["toggle-phone"].checked = req.enablePhoneEnrichment !== false;
+  if (els["toggle-whatsapp-only"]) els["toggle-whatsapp-only"].checked = Boolean(req.whatsappOnly);
+  if ($("toggle-ai-check")) $("toggle-ai-check").checked = Boolean(req.aiQualityCheck) && Boolean(state.aiCheck);
+  if (els["webhook-input"]) els["webhook-input"].value = req.webhookUrl || "";
+  if (els["max-per-city-input"] && req.maxPerSearch) els["max-per-city-input"].value = req.maxPerSearch;
+
+  const srcs = new Set(req.sources?.length ? req.sources : ["google_maps"]);
+  document.querySelectorAll('#source-options-list input[type="checkbox"]').forEach(cb => { cb.checked = srcs.has(cb.value) || srcs.has("all"); });
+  els["source-options-list"]?.dispatchEvent(new Event("change", { bubbles: true }));
+
+  const cc = req.country || "";
+  const wanted = new Set(req.cities || []);
+  if (cc) {
+    const country = (await fetchCountries()).find(c => c.code === cc);
+    selectCountry(cc, country?.name || cc, country?.flag || "");
+    let codes = Array.isArray(req.states) ? req.states : [];
+    if (!codes.length && wanted.size) {
+      // Older jobs didn't save states: find the states that contain the job's cities.
+      const states = await fetchStates(cc);
+      if (states.length <= 80) {
+        const lists = await Promise.all(states.map(st => fetchCities(cc, st.code || st.name).then(list => ({ code: st.code || st.name, list }))));
+        codes = lists.filter(x => x.list.some(c => wanted.has(c))).map(x => x.code);
+      }
+    }
+    codes.forEach(code => state.selectedStates.add(code));
+    if (codes.length) await handleStateChange();
+  }
+  userPickedCities = true; // keep the job's exact cities, don't auto-select
+  state.selectedCities = new Set(wanted);
+  renderStates(els["state-search"]?.value || "");
+  renderCities();
+  updatePlan();
+  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 function requirePayload() {
@@ -562,41 +772,77 @@ function updateScheduleUI() {
   updatePlan();
 }
 
+/* Time estimate per search (one keyword x one city), in seconds, calibrated on real jobs
+ * (Maps + enrichment: ~3 min/search; Maps+YP+Yelp+Clutch: ~16-18 min/search). Sources run one after another. */
+const SOURCE_COST = {
+  google_maps: { base: 60, perLead: 0.45, leads: 100 }, // scroll list + detail pages (4 tabs)
+  overture:    { base: 20, perLead: 0.05, leads: 120 }, // open data files, no browser
+  yellowpages: { base: 75, perLead: 1.5, leads: 25 },
+  yelp:        { base: 75, perLead: 1.5, leads: 20 },
+  justdial:    { base: 75, perLead: 1.5, leads: 25 },
+  custom:      { base: 60, perLead: 1.5, leads: 15 },
+  clutch:      { base: 600, perLead: 18, leads: 15 },  // Clutch/GoodFirms + LinkedIn (rate limited); B2B keywords only
+};
+const ENRICH_PER_LEAD = 0.9; // website visit (home + contact + about), 2 at a time, ~60% of leads have a site
+
+function expandSources(list, country) {
+  const v = Array.isArray(list) && list.length ? list : ["google_maps"];
+  if (!v.includes("all")) return v;
+  return ["google_maps", "overture", "yellowpages", "yelp", "clutch"].concat((country || "IN") === "IN" ? ["justdial"] : []);
+}
+
+function selectedSources() {
+  const v = Array.from(document.querySelectorAll('#source-options-list input[type="checkbox"]:checked')).map(cb => cb.value);
+  return expandSources(v, els["country-select"]?.value || "IN");
+}
+
+function fmtDuration(sec) {
+  const m = Math.round(sec / 60);
+  if (m < 1) return "<1m";
+  const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
+  if (d) return `${d}d ${h}h`;
+  return h ? `${h}h ${mm}m` : `${mm}m`;
+}
+
+function estimateFor({ kws, ci, srcs, maxLeads, enrich }) {
+  maxLeads = Number(maxLeads) > 0 ? Number(maxLeads) : 500;
+  let perCitySec = 0, leads = 0;
+  const parts = {};
+  for (const kw of kws) {
+    for (const s of srcs) {
+      const c = SOURCE_COST[s];
+      if (!c) continue;
+      if (s === "clutch" && !B2B_RE.test(kw)) { perCitySec += 5; continue; } // skipped for local businesses
+      const n = Math.min(c.leads, maxLeads);
+      const t = c.base + n * c.perLead + (enrich ? n * ENRICH_PER_LEAD : 0);
+      perCitySec += t; leads += n;
+      parts[s] = (parts[s] || 0) + t * ci;
+    }
+  }
+  return { searches: kws.length * ci, seconds: perCitySec * ci, leads: leads * ci, parts, enrich: Boolean(enrich), srcs };
+}
+
+function estimateCampaign() {
+  return estimateFor({
+    kws: categories(), ci: cities().length, srcs: selectedSources(),
+    maxLeads: els["max-per-city-input"]?.value,
+    enrich: els["toggle-email"]?.checked || els["toggle-phone"]?.checked,
+  });
+}
+
 function updatePlan() {
   const cc = categories().length, ci = cities().length;
   const searches = cc * ci;
   const limit = state.maxCampaignSearches || 10000;
   els["search-plan"].className = "plan-box";
   if (!searches) { els["search-plan"].textContent = "Fill the campaign details to preview workload & estimated duration."; return; }
-  
-  const engine = document.getElementById("source-select")?.value || "all";
-  
-  let baseSeconds = 12; 
-  if (engine === "all") baseSeconds = 45;
-  else if (engine === "google_maps") baseSeconds = 15;
-  else baseSeconds = 12;
-  
-  const maxLeads = parseInt(document.getElementById("max-per-city-input")?.value) || 120;
-  
-  let estimatedLeadsPerSearch = 30;
-  if (engine === "all") estimatedLeadsPerSearch = Math.min(maxLeads, 150);
-  else if (engine === "google_maps") estimatedLeadsPerSearch = Math.min(maxLeads, 60);
-  else estimatedLeadsPerSearch = Math.min(maxLeads, 30);
-  
-  if (document.getElementById("toggle-email")?.checked) {
-    baseSeconds += (estimatedLeadsPerSearch * 3);
-  }
-  
-  const estSeconds = Math.round(searches * baseSeconds);
-  const mins = Math.floor(estSeconds / 60);
-  const hours = Math.floor(mins / 60);
-  const remainingMins = mins % 60;
-  const secs = estSeconds % 60;
-  let timeStr = "";
-  if (hours > 0) timeStr = `~${hours}h ${remainingMins}m`;
-  else if (mins > 0) timeStr = `~${mins}m ${secs}s`;
-  else timeStr = `~${secs}s`;
 
+  const est = estimateCampaign();
+  const names = { google_maps: "Maps", overture: "Overture", yellowpages: "Yellow Pages", yelp: "Yelp", justdial: "Justdial", custom: "Custom", clutch: "Clutch/LinkedIn" };
+  const breakdown = Object.entries(est.parts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${names[k] || k} ${fmtDuration(v)}`).join(", ");
+  const timeStr = `${fmtDuration(est.seconds * 0.7)} – ${fmtDuration(est.seconds * 1.4)}`;
+  const leadsStr = `up to ~${numFmt(Math.round(est.leads * 0.6))} leads`;
+  const skippedClutch = est.srcs.includes("clutch") && !est.parts.clutch ? " Clutch/LinkedIn skipped (local-business keywords)." : "";
   if (searches > limit) {
     els["search-plan"].classList.add("warn");
     els["search-plan"].textContent = `⚠️ ${numFmt(searches)} searches (${cc} categories × ${ci} cities) — exceeds limit of ${numFmt(limit)}.`;
@@ -604,11 +850,11 @@ function updatePlan() {
   }
   if (searches > Math.round(limit * 0.9)) {
     els["search-plan"].classList.add("warn");
-    els["search-plan"].textContent = `⚠️ ${numFmt(searches)} searches (${cc} categories × ${ci} cities) — Est. Duration: ${timeStr}. Large campaign run.`;
+    els["search-plan"].textContent = `⚠️ ${numFmt(searches)} searches (${cc} keywords × ${ci} cities) · Est. ${timeStr} · ${leadsStr}. Large campaign run.`;
     return;
   }
   els["search-plan"].classList.add("ok");
-  els["search-plan"].textContent = `⚡ Workload: ${numFmt(searches)} search steps (${cc} categories × ${ci} cities) — Est. Duration: ${timeStr} (High-Speed Engine active). ${els["schedule-toggle"].checked ? "Saved as a recurring schedule." : "Runs immediately."}`;
+  els["search-plan"].textContent = `⏱ ${numFmt(searches)} searches (${cc} keywords × ${ci} cities) · Est. ${timeStr} · ${leadsStr}${est.enrich ? " · website enrichment on" : ""}. Time by source: ${breakdown}.${skippedClutch} ${els["schedule-toggle"].checked ? "Saved as a recurring schedule." : "Runs immediately."}`;
 }
 
 /* ─── Health ────────────────────────────────────────────────────────────── */
@@ -617,6 +863,19 @@ async function refreshHealth() {
     const h = await api.getHealth();
     const px = h.proxyPoolSize ?? h.proxies ?? 0;
     state.maxCampaignSearches = Number(h.maxCampaignSearches || 10000);
+    state.aiCheck = Boolean(h.aiCheck);
+    const kwHint = $("kw-suggest-hint");
+    if (kwHint) kwHint.textContent = state.aiCheck ? "Pick country & states first for local terms and languages." : "Needs NVIDIA_API_KEY in .env (then restart the server).";
+    const aiBox = $("toggle-ai-check");
+    if (aiBox) {
+      aiBox.disabled = !state.aiCheck;
+      if (!state.aiCheck) aiBox.checked = false;
+      $("ai-check-card")?.classList.toggle("is-disabled", !state.aiCheck);
+      const hint = $("ai-check-hint");
+      if (hint) hint.textContent = state.aiCheck
+        ? "AI removes leads that aren't the business type you searched (kept in Full data)."
+        : "Off: add NVIDIA_API_KEY to .env and restart the server to enable. AI removes off-topic leads (kept in Full data).";
+    }
     [els["auth-server-dot"], els["server-dot"]].forEach(d => d.classList.remove("off"));
     els["auth-server-status"].textContent = "Server online";
     els["server-status"].textContent = "Server online";
@@ -656,6 +915,7 @@ function getJobDisplayTitle(job) {
 
 /* ─── Multi-Job Live Dashboard ──────────────────────────────────────────── */
 function renderActiveJobs() {
+  if (state.editingJobId) return; // don't wipe the name being typed
   const active = state.jobs.filter(j => ["running", "queued", "paused"].includes(j.status));
 
   // Bulk action visibility
@@ -677,7 +937,7 @@ function renderActiveJobs() {
     const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : (job.status === "completed" ? 100 : 0);
     
     const { extracted, saved, emails, dupes } = getJobMetricsData(job);
-    const errors = Number(job.errorLog?.length ?? job.errorCount ?? 0);
+    const errors = Number(job.errorCount ?? job.errorLog?.length ?? 0);
     const eta = estimateEta(job);
     const isExpanded = state.expandedErrors[job.id];
 
@@ -700,15 +960,15 @@ function renderActiveJobs() {
 
     return `
       <article class="active-job-card" data-job-id="${esc(job.id)}">
-        <div class="job-heading">
-          <div>
-            <div class="job-title" style="display:flex;align-items:center;gap:6px;">
-              ${getJobDisplayTitle(job).titleHtml}
-              <button class="btn btn-ghost btn-sm" style="padding:2px;font-size:12px;opacity:0.6;" data-rename-job="${esc(job.id)}" title="Rename Job">✏️</button>
+        <div class="job-heading job-card-head no-check">
+          <div class="job-card-titles">
+            <div class="job-card-title">
+              <span class="job-name" title="${esc(getJobDisplayTitle(job).plainTitle)}">${esc((job.request?.campaignName || "").trim() || job.query || getJobDisplayTitle(job).plainTitle)}</span>
+              <button class="icon-ghost" data-rename-job="${esc(job.id)}" title="Rename job" aria-label="Rename job">✏️</button>
             </div>
-            <div class="job-subtitle">${esc(`Updated ${fmtDate(job.updatedAt)}`)}</div>
+            <div class="job-card-meta">${esc(job.request?.categories ? `${job.request.categories.length} keyword${job.request.categories.length !== 1 ? "s" : ""} × ${job.request.cities?.length || 0} cities · ` : "")}Updated ${esc(fmtDate(job.updatedAt))}</div>
           </div>
-          <div style="display:flex;gap:6px;align-items:center">
+          <div class="job-card-status">
             ${errorBadgeHtml}
             <span class="status-badge ${esc(String(job.status || "").toLowerCase())}">${esc(job.status || "unknown")}</span>
           </div>
@@ -722,13 +982,14 @@ function renderActiveJobs() {
 
         <div class="progress-card">
           <div class="progress-meta">
-            <span>${total > 0 ? `${numFmt(done)} / ${numFmt(total)} steps` : "Initializing engine..."}</span>
+            <span>${total > 0 ? `${numFmt(done)} / ${numFmt(total)} searches` : "Initializing engine..."}</span>
             <span>${pct}%</span>
           </div>
           <div class="progress-track"><div style="width:${pct}%;background:linear-gradient(90deg, #3b82f6, #10b981);"></div></div>
-          <div style="display:flex;justify-content:space-between;margin-top:6px">
-            <span class="job-elapsed">⏱ ${elapsed(job.createdAt)}</span>
-            ${eta ? `<span class="job-elapsed">${esc(eta)}</span>` : ""}
+          <div style="display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:6px">
+            <span class="job-elapsed" title="Since the job was first started, including paused time">⏱ ${elapsed(job.createdAt)} total</span>
+            ${activeRunMs(job) !== null ? `<span class="job-elapsed job-active" title="Time this job has actually been running. Paused time is not counted.">▶ ${fmtMs(activeRunMs(job))} running</span>` : ""}
+            ${eta ? `<span class="job-elapsed job-eta" title="Based on how long finished searches took while you watched. Paused time is not counted.">⏳ ${esc(eta)}</span>` : ""}
           </div>
         </div>
 
@@ -745,7 +1006,8 @@ function renderActiveJobs() {
           <button class="btn btn-ghost btn-sm" data-show-job-details="${esc(job.id)}"><span class="btn-label">Campaign Info ℹ️</span></button>
           ${job.status === "running" ? `<button class="btn btn-warning btn-sm" data-pause="${esc(job.id)}"><span class="btn-label">Pause</span></button>` : ""}
           ${job.status === "paused" ? `<button class="btn btn-secondary btn-sm" data-resume="${esc(job.id)}"><span class="btn-label">Resume</span></button>` : ""}
-          ${job.status === "running" ? `<button class="btn btn-danger-soft btn-sm" data-skip="${esc(job.id)}"><span class="btn-label">Skip</span></button>` : ""}
+          ${job.status === "running" && job.progress?.stage !== "enriching" ? `<button class="btn btn-danger-soft btn-sm" data-skip="${esc(job.id)}" title="Skip the current search"><span class="btn-label">Skip search</span></button>` : ""}
+          ${skipEnrichBtn(job)}
           ${["running", "queued", "paused"].includes(job.status) ? `<button class="btn btn-danger-soft btn-sm" data-cancel="${esc(job.id)}"><span class="btn-label">Cancel</span></button>` : ""}
         </div>
       </article>
@@ -754,7 +1016,50 @@ function renderActiveJobs() {
 }
 
 /* ─── Jobs Tab (all jobs with filtering) ────────────────────────────────── */
+const selectedJobIds = new Set();
+
+/** Delete confirmation with an "also clear dedup" checkbox. Resolves { ok, clearDedup }. */
+function confirmDeleteJobs(count, activeCount) {
+  return new Promise(resolve => {
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.innerHTML = `
+      <div class="modal-card glass-modal" style="max-width:440px;">
+        <div class="modal-header"><div class="modal-title">Delete ${count} job${count !== 1 ? "s" : ""}?</div></div>
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+          <p style="margin:0;">The job${count !== 1 ? "s" : ""} and ${count !== 1 ? "their" : "its"} downloaded data files will be deleted. This cannot be undone.</p>
+          ${activeCount ? `<p style="margin:0;color:#b45309;">${activeCount} of them ${activeCount !== 1 ? "are" : "is"} still running or paused and will be cancelled.</p>` : ""}
+          <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;">
+            <input type="checkbox" data-del-dedup style="margin-top:3px;">
+            <span>Also clear ${count !== 1 ? "these jobs'" : "this job's"} dedup, so ${count !== 1 ? "their" : "its"} leads can be scraped again</span>
+          </label>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" class="btn btn-secondary btn-sm" data-del-cancel>Cancel</button>
+            <button type="button" class="btn btn-sm" style="background:#b91c1c;color:#fff;border-color:#b91c1c;" data-del-ok>Delete</button>
+          </div>
+        </div>
+      </div>`;
+    const done = ok => { const clearDedup = overlay.querySelector("[data-del-dedup]").checked; overlay.remove(); resolve({ ok, clearDedup }); };
+    overlay.addEventListener("click", e => {
+      if (e.target === overlay || e.target.closest("[data-del-cancel]")) done(false);
+      else if (e.target.closest("[data-del-ok]")) done(true);
+    });
+    document.body.appendChild(overlay);
+  });
+}
+
+function updateDeleteSelectedBtn(visibleIds) {
+  const btn = els["delete-selected-jobs-btn"];
+  if (btn) {
+    btn.disabled = selectedJobIds.size === 0;
+    btn.textContent = selectedJobIds.size ? `🗑️ Delete selected (${selectedJobIds.size})` : "🗑️ Delete selected";
+  }
+  const all = els["jobs-select-all"];
+  if (all && visibleIds) all.checked = visibleIds.length > 0 && visibleIds.every(id => selectedJobIds.has(id));
+}
+
 function renderJobsList() {
+  if (state.editingJobId) return;
   const statusFilter = els["jobs-status-filter"].value;
   const searchQuery = els["jobs-search-input"].value.trim().toLowerCase();
   let filtered = state.jobs;
@@ -762,30 +1067,45 @@ function renderJobsList() {
   if (statusFilter !== "all") filtered = filtered.filter(j => j.status === statusFilter);
   if (searchQuery) filtered = filtered.filter(j => (j.query || "").toLowerCase().includes(searchQuery));
 
+  // Forget selections for jobs that no longer exist
+  const existing = new Set(state.jobs.map(j => j.id));
+  for (const id of [...selectedJobIds]) if (!existing.has(id)) selectedJobIds.delete(id);
+  updateDeleteSelectedBtn(filtered.map(j => j.id));
+
   if (!filtered.length) {
     els["jobs-list"].innerHTML = '<div class="empty-state">No jobs match the current filters.</div>';
     return;
   }
 
   els["jobs-list"].innerHTML = filtered.map(job => {
-    const errors = Number(job.errorLog?.length ?? job.errorCount ?? 0);
+    const errors = Number(job.errorCount ?? job.errorLog?.length ?? 0);
     const { extracted, saved, emails, dupes } = getJobMetricsData(job);
     const hasCsv = Boolean(job.result?.csv || job.csvUrl);
     const hasFullCsv = Boolean(job.result?.fullCsv || job.fullCsvUrl);
 
+    const id = esc(job.id);
+    const st = String(job.status || "").toLowerCase();
+    const req = job.request || {};
+    const spec = req.categories ? `${req.categories.length} keyword${req.categories.length !== 1 ? "s" : ""} × ${req.cities?.length || 0} cit${(req.cities?.length || 0) !== 1 ? "ies" : "y"}` : "Custom search";
+    const name = (req.campaignName || "").trim() || job.query || spec;
+    const active = ["running", "queued", "paused"].includes(st);
+    const done = hasCsv && !["running", "queued"].includes(st);
+
     return `
-      <article class="list-card">
-        <div class="list-head">
-          <div>
-            <div class="list-title" style="display:flex;align-items:center;gap:6px;">
-              ${getJobDisplayTitle(job).titleHtml}
-              <button class="btn btn-ghost btn-sm" style="padding:2px;font-size:12px;opacity:0.6;" data-rename-job="${esc(job.id)}" title="Rename Job">✏️</button>
+      <article class="list-card job-card${selectedJobIds.has(job.id) ? " is-selected" : ""}" data-job-card="${id}">
+        <div class="job-card-head">
+          <input type="checkbox" class="job-check" data-select-job="${id}" ${selectedJobIds.has(job.id) ? "checked" : ""} title="Select job" aria-label="Select job">
+          <div class="job-card-titles">
+            <div class="job-card-title">
+              <span class="job-name" title="${esc(name)}">${esc(name)}</span>
+              <button class="icon-ghost" data-rename-job="${id}" title="Rename job" aria-label="Rename job">✏️</button>
             </div>
-            <div class="list-sub">${esc(`Updated ${fmtDate(job.updatedAt)}`)} · Duration: ${elapsed(job.createdAt)}</div>
+            <div class="job-card-meta">${esc(spec)} · Updated ${esc(fmtDate(job.updatedAt))} · ${esc(elapsed(job.createdAt, active ? null : job.updatedAt))}${activeRunMs(job) ? ` <span class="job-active" title="Time actually running (paused time not counted)">· ▶ ${esc(fmtMs(activeRunMs(job)))} running</span>` : ""}</div>
+            ${st === "running" && Number(job.progress?.totalRuns) ? `<div class="job-card-meta job-eta">⏳ ${numFmt(job.progress.processedRuns || 0)} / ${numFmt(job.progress.totalRuns)} searches${(() => { const e = estimateEta(job); return e ? " · " + esc(e) : ""; })()}</div>` : ""}
           </div>
-          <div style="display:flex;gap:6px;align-items:center">
-            ${errors > 0 ? `<span class="error-badge" data-show-job-errors="${esc(job.id)}">${errors} errors</span>` : ""}
-            <span class="status-badge ${esc(String(job.status || "").toLowerCase())}">${esc(job.status || "unknown")}</span>
+          <div class="job-card-status">
+            ${errors > 0 ? `<span class="error-badge" data-show-job-errors="${id}" title="Show errors">${errors} error${errors !== 1 ? "s" : ""}</span>` : ""}
+            <span class="status-badge ${esc(st)}">${esc(job.status || "unknown")}</span>
           </div>
         </div>
         <div class="chip-row">
@@ -793,24 +1113,28 @@ function renderJobsList() {
           <span class="chip green">${numFmt(saved)} new</span>
           <span class="chip blue">${numFmt(emails)} emails</span>
           <span class="chip amber">${numFmt(dupes)} dupes</span>
-          ${errors > 0 ? `<span class="chip red">${numFmt(errors)} errors</span>` : ""}
         </div>
-        <div class="inline-actions" style="margin-top:10px">
-          <button class="btn btn-ghost btn-sm" data-show-job-details="${esc(job.id)}">Campaign Info ℹ️</button>
-          ${job.status === "paused" ? `<button class="btn btn-secondary btn-sm" data-resume="${esc(job.id)}">Resume</button>` : ""}
-          ${job.status === "running" ? `<button class="btn btn-warning btn-sm" data-pause="${esc(job.id)}">Pause</button>` : ""}
-          ${["running", "queued", "paused"].includes(job.status) ? `<button class="btn btn-danger-soft btn-sm" data-cancel="${esc(job.id)}">Cancel</button>` : ""}
+        <div class="job-card-actions">
+          <button class="btn btn-secondary btn-sm" data-show-job-details="${id}" title="Keywords, cities, sources and settings of this job">ℹ️ Campaign info</button>
           ${hasCsv ? `
-            <button class="btn btn-ghost btn-sm" data-job-view="${esc(job.id)}">View Data</button>
-            <button class="btn btn-ghost btn-sm" data-job-download="${esc(job.id)}" title="Download clean data (deduplicated)">Download</button>
-            ${hasFullCsv ? `<button class="btn btn-secondary btn-sm" data-job-download-full="${esc(job.id)}" title="Download full data (keeps duplicates)">Download (Full Data)</button>` : ""}
-          ` : ""}
-          ${job.status === "completed" ? `<button class="btn btn-ghost btn-sm" data-rerun="${esc(job.id)}">Re-run</button>` : ""}
-          ${hasCsv && !["running", "queued"].includes(job.status) ? `
-            <button class="btn btn-ghost btn-sm" data-re-enrich="${esc(job.id)}" title="Visit websites again to fill missing phones and emails">Re-enrich 🔄</button>
-            <button class="btn btn-ghost btn-sm" data-li-phones="${esc(job.id)}" title="Open each LinkedIn lead's About page in your logged-in Chrome (one at a time) and use its Phone field as the main phone">LinkedIn Phones 📞</button>
-            <button class="btn btn-ghost btn-sm" data-clear-job-dedup="${esc(job.id)}" title="Forget this job's leads so they can be scraped again">Clear Dedup 🧹</button>
-          ` : ""}
+            <button class="btn btn-primary btn-sm" data-job-view="${id}">View data</button>
+            <button class="btn btn-secondary btn-sm" data-job-download="${id}" title="Download clean data (deduplicated)">⬇ Download</button>` : ""}
+          ${st === "paused" ? `<button class="btn btn-secondary btn-sm" data-resume="${id}">▶ Resume</button>` : ""}
+          ${st === "running" ? `<button class="btn btn-warning btn-sm" data-pause="${id}">⏸ Pause</button>` : ""}
+          ${skipEnrichBtn(job)}
+          ${active ? `<button class="btn btn-danger-soft btn-sm" data-cancel="${id}">Cancel</button>` : ""}
+          ${job.request && !["running", "queued"].includes(st) ? `<button class="btn btn-secondary btn-sm" data-rerun="${id}" title="Copy this job's settings into New Campaign to edit and run again">↻ Re-run</button>` : ""}
+          <details class="more-menu">
+            <summary class="btn btn-ghost btn-sm" title="More actions">More ▾</summary>
+            <div class="more-menu-pop">
+              ${hasFullCsv ? `<button class="menu-item" data-job-download-full="${id}" title="Keeps duplicates">⬇ Download full data</button>` : ""}
+              ${done ? `
+                <button class="menu-item" data-re-enrich="${id}" title="Visit websites again to fill missing phones and emails">🔄 Re-enrich</button>
+                <button class="menu-item" data-ai-check="${id}" title="Ask AI to remove leads that aren't the business type you searched">🤖 AI quality check</button>
+                <button class="menu-item" data-li-phones="${id}" title="Read LinkedIn Phone fields in your logged-in Chrome">📞 LinkedIn phones</button>
+                <button class="menu-item" data-clear-job-dedup="${id}" title="Forget this job's leads so they can be scraped again">🧹 Clear dedup</button>` : ""}
+            </div>
+          </details>
         </div>
       </article>
     `;
@@ -885,6 +1209,7 @@ async function showJobDetailsModal(jobId) {
   const sourceLabels = {
     all: "⚡ All Sources Combined",
     google_maps: "🌐 Google Maps Places",
+    overture: "🗺️ Overture Maps",
     yellowpages: "🟡 YellowPages / Yell Directory",
     yelp: "🔴 Yelp / TripAdvisor Profiles",
     clutch: "🔵 LinkedIn / Clutch B2B Networks",
@@ -952,7 +1277,7 @@ async function showJobDetailsModal(jobId) {
           </div>
           <div class="details-card">
             <div class="details-card-label">Duration / Elapsed</div>
-            <div class="details-card-value">${elapsed(job.createdAt)}</div>
+            <div class="details-card-value">${elapsed(job.createdAt, ["running", "queued", "paused"].includes(job.status) ? null : job.updatedAt)}</div>
           </div>
         </div>
       </div>
@@ -1025,7 +1350,7 @@ function updateMetrics() {
     return s + data.extracted;
   }, 0));
   els["metric-active-jobs"].textContent = numFmt(state.jobs.filter(j => ["running", "queued", "paused"].includes(j.status)).length);
-  const totalErrors = state.jobs.reduce((s, j) => s + Number(j.errorLog?.length ?? j.errorCount ?? 0), 0);
+  const totalErrors = state.jobs.reduce((s, j) => s + Number(j.errorCount ?? j.errorLog?.length ?? 0), 0);
   els["metric-total-errors"].textContent = numFmt(totalErrors);
 }
 
@@ -1041,7 +1366,7 @@ async function loadJobs() {
 
   // Track previous error counts for pulse animation
   const prevMap = {};
-  state.jobs.forEach(j => { prevMap[j.id] = j.errorLog?.length ?? j.errorCount ?? 0; });
+  state.jobs.forEach(j => { prevMap[j.id] = j.errorCount ?? j.errorLog?.length ?? 0; });
 
   // Fetch detailed data for active jobs (includes errorLog)
   const detailed = await Promise.all(jobs.map(async j => {
@@ -1372,23 +1697,57 @@ function bind() {
     updateSourceModeLabel();
   });
   els["city-search"].addEventListener("input", renderCities);
+  $("kw-suggest-btn")?.addEventListener("click", suggestKeywordsUI);
+  $("kw-suggest-panel")?.addEventListener("click", e => {
+    const all = e.target.closest("[data-kw-all]");
+    const chip = e.target.closest("[data-kw]");
+    const list = categories();
+    const lower = new Set(list.map(c => c.toLowerCase()));
+    if (all) {
+      const group = e.target.closest(".kw-group");
+      group.querySelectorAll("[data-kw]").forEach(b => { if (!lower.has(b.dataset.kw.toLowerCase())) { list.push(b.dataset.kw); lower.add(b.dataset.kw.toLowerCase()); } });
+      setCategoryList(list);
+    } else if (chip) {
+      const k = chip.dataset.kw;
+      setCategoryList(lower.has(k.toLowerCase()) ? list.filter(c => c.toLowerCase() !== k.toLowerCase()) : [...list, k]);
+    } else return;
+    syncSuggestChips();
+  });
+  els["category-input"].addEventListener("input", syncSuggestChips);
+  els["category-input"].addEventListener("input", scheduleBestCities);
+  $("pick-best-btn").addEventListener("click", () => pickBestCities(true));
 
   els["city-list"].addEventListener("change", e => {
+    const region = e.target.closest("[data-region]");
+    if (region) {
+      const list = (locationCache.cities || {})[`${els["country-select"].value}_${region.dataset.region}`] || [];
+      list.forEach(c => region.checked ? state.selectedCities.add(c) : state.selectedCities.delete(c));
+      userPickedCities = true;
+      renderCities();
+      updatePlan();
+      return;
+    }
     const input = e.target.closest("[data-city]");
     if (!input) return;
     if (input.checked) state.selectedCities.add(input.dataset.city);
     else state.selectedCities.delete(input.dataset.city);
+    userPickedCities = true;
     renderCities();
     updatePlan();
   });
 
   $("pick-top-btn").addEventListener("click", () => {
-    state.selectedCities = new Set((locationCache.currentCities || []).slice(0, 30));
+    if (categories().length && state.aiCheck) { userPickedCities = false; pickBestCities(true); return; } // best 30 for the keywords
+    const cc = els["country-select"].value;
+    const majors = Array.from(state.selectedStates).flatMap(code => (locationCache.prominent || {})[`${cc}_${code}`] || []);
+    state.selectedCities = new Set(majors.length ? majors.slice(0, 30) : (locationCache.currentCities || []).slice(0, 30));
     renderCities(); updatePlan();
   });
 
   $("pick-all-btn").addEventListener("click", () => {
-    const top30 = (locationCache.currentCities || []).slice(0, 30);
+    const ccAll = els["country-select"].value;
+    const majorsAll = Array.from(state.selectedStates).flatMap(code => (locationCache.prominent || {})[`${ccAll}_${code}`] || []);
+    const top30 = majorsAll.length ? majorsAll.slice(0, 30) : (locationCache.currentCities || []).slice(0, 30);
     const stateName = locationCache.currentStateName;
     const items = stateName ? [stateName, ...top30] : top30;
     state.selectedCities = new Set(items);
@@ -1401,6 +1760,8 @@ function bind() {
   });
 
   [els["category-input"], els["webhook-input"], els["max-per-city-input"]].forEach(el => el && el.addEventListener("input", updatePlan));
+  let kwTimer = null;
+  els["category-input"]?.addEventListener("input", () => { clearTimeout(kwTimer); kwTimer = setTimeout(autoSelectCities, 600); });
   [els["toggle-email"], els["toggle-phone"], els["max-per-city-input"]].forEach(el => el && el.addEventListener("change", updatePlan));
   els["schedule-toggle"].addEventListener("change", updateScheduleUI);
   [els["schedule-preset"], els["schedule-time"], els["schedule-weekday"], els["schedule-cron"], els["schedule-timezone"]].forEach(el => {
@@ -1504,7 +1865,54 @@ function bind() {
   });
 
   // Jobs list delegation
+  els["jobs-list"].addEventListener("change", e => {
+    const box = e.target.closest("[data-select-job]");
+    if (!box) return;
+    if (box.checked) selectedJobIds.add(box.dataset.selectJob);
+    else selectedJobIds.delete(box.dataset.selectJob);
+    box.closest(".list-card")?.classList.toggle("is-selected", box.checked);
+    updateDeleteSelectedBtn([...els["jobs-list"].querySelectorAll("[data-select-job]")].map(b => b.dataset.selectJob));
+  });
+
+  els["jobs-select-all"]?.addEventListener("change", e => {
+    const boxes = [...els["jobs-list"].querySelectorAll("[data-select-job]")];
+    for (const b of boxes) {
+      b.checked = e.target.checked;
+      b.closest(".list-card")?.classList.toggle("is-selected", b.checked);
+      if (b.checked) selectedJobIds.add(b.dataset.selectJob); else selectedJobIds.delete(b.dataset.selectJob);
+    }
+    updateDeleteSelectedBtn(boxes.map(b => b.dataset.selectJob));
+  });
+
+  els["delete-selected-jobs-btn"]?.addEventListener("click", async () => {
+    const ids = [...selectedJobIds];
+    if (!ids.length) return;
+    const active = state.jobs.filter(j => ids.includes(j.id) && ["running", "queued", "paused"].includes(j.status)).length;
+    const { ok, clearDedup } = await confirmDeleteJobs(ids.length, active);
+    if (!ok) return;
+    try {
+      const res = await api.deleteJobs(ids, clearDedup);
+      selectedJobIds.clear();
+      await loadJobs();
+      const n = res?.deleted ?? ids.length;
+      showToast(`Deleted ${n} job${n !== 1 ? "s" : ""}.` + (clearDedup ? ` Cleared ${res?.dedupCleared ?? 0} dedup entries.` : ""));
+    } catch (err) {
+      showToast(`Delete failed: ${err?.message || err}`);
+    }
+  });
+
+  // "More" menus: one open at a time, close on outside click or after picking an item
+  document.addEventListener("click", e => {
+    document.querySelectorAll("details.more-menu[open]").forEach(d => {
+      if (!d.contains(e.target) || e.target.closest(".menu-item")) d.removeAttribute("open");
+    });
+  });
+  document.addEventListener("toggle", e => {
+    if (e.target.matches?.("details.more-menu[open]")) document.querySelectorAll("details.more-menu[open]").forEach(d => { if (d !== e.target) d.removeAttribute("open"); });
+  }, true);
+
   els["jobs-list"].addEventListener("click", async e => {
+    if (e.target.closest("[data-select-job]")) return;
     const showErrors = e.target.closest("[data-show-job-errors]");
     if (showErrors) {
       setTab("logs");
@@ -1554,12 +1962,14 @@ async function handleJobAction(e) {
   const resumeBtn = e.target.closest("[data-resume]");
   const cancelBtn = e.target.closest("[data-cancel]");
   const skipBtn = e.target.closest("[data-skip]");
+  const skipEnrichEl = e.target.closest("[data-skip-enrich]");
   const renameBtn = e.target.closest("[data-rename-job]");
   const viewBtn = e.target.closest("[data-job-view]");
   const dlBtn = e.target.closest("[data-job-download]");
   const dlFullBtn = e.target.closest("[data-job-download-full]");
   const rerunBtn = e.target.closest("[data-rerun]");
   const reEnrichBtn = e.target.closest("[data-re-enrich]");
+  const aiCheckBtn = e.target.closest("[data-ai-check]");
   const clearJobDedupBtn = e.target.closest("[data-clear-job-dedup]");
   const liPhonesBtn = e.target.closest("[data-li-phones]");
 
@@ -1578,6 +1988,31 @@ async function handleJobAction(e) {
       await refreshDedupStats().catch(() => {});
       showToast(`Removed ${r?.removed ?? 0} dedup entries for this job.`);
       addActivity(`Cleared ${r?.removed ?? 0} dedup entries for one job.`, "warning");
+      return;
+    }
+    if (aiCheckBtn) {
+      const id = aiCheckBtn.dataset.aiCheck;
+      if (!state.aiCheck) { showToast("AI check is off: add NVIDIA_API_KEY to .env and restart the server."); return; }
+      if (!(await uiConfirm("Ask AI to check this job's leads and remove the ones that aren't the business type you searched? Removed leads stay in Full data. Only name, category, website and About text are sent (no phones or emails)."))) return;
+      const start = await api.startAiCheck(id);
+      showToast(`AI check started for ${start.total} leads...`);
+      addActivity(`AI quality check started for ${start.total} leads.`, "info");
+      const timer = setInterval(async () => {
+        try {
+          const st = await api.getAiCheck(id);
+          if (st.state === "done" || st.state === "failed") {
+            clearInterval(timer);
+            const s = st.summary || {};
+            if (st.state === "done") {
+              const msg = `AI check done: ${s.yes || 0} relevant, ${s.unsure || 0} unsure, ${s.no || 0} removed${s.failedBatches ? ` (${s.failedBatches} batches failed)` : ""}.`;
+              showToast(msg); addActivity(msg, "success");
+            } else {
+              showToast(`AI check failed: ${st.error || "unknown error"}`); addActivity(`AI check failed: ${st.error || "unknown error"}`, "error");
+            }
+            await loadJobs();
+          }
+        } catch { /* keep polling */ }
+      }, 3000);
       return;
     }
     if (reEnrichBtn) {
@@ -1634,6 +2069,18 @@ async function handleJobAction(e) {
       showToast("Cancel requested.");
       return;
     }
+    if (skipEnrichEl) {
+      const job = state.jobs.find(j => j.id === skipEnrichEl.dataset.skipEnrich);
+      const now = job?.progress?.stage === "enriching";
+      if (!(await uiConfirm(now
+        ? "Stop checking websites now and finish this job? Emails and phones found so far are kept."
+        : "Skip the website checks for this job? Scraping continues as normal, and the job finishes without looking up emails on business websites."))) return;
+      await api.skipEnrichment(skipEnrichEl.dataset.skipEnrich);
+      await loadJobs();
+      addActivity("Enrichment skipped.", "warning");
+      showToast(now ? "Skipping enrichment, finishing the job..." : "Enrichment will be skipped for this job.");
+      return;
+    }
     if (skipBtn) {
       await api.skipJob(skipBtn.dataset.skip);
       await loadJobs();
@@ -1642,11 +2089,11 @@ async function handleJobAction(e) {
       return;
     }
     if (renameBtn) {
+      const titleContainer = renameBtn.closest(".job-card-title");
+      if (!titleContainer) return;
       state.editingJobId = renameBtn.dataset.renameJob;
       stopPolling();
-      
-      const card = renameBtn.closest("article");
-      const titleContainer = card.querySelector(".job-title, .list-title");
+
       const job = state.jobs.find(j => j.id === state.editingJobId);
       const originalHtml = titleContainer.innerHTML;
       
@@ -1727,11 +2174,8 @@ async function handleJobAction(e) {
     if (rerunBtn) {
       const job = state.jobs.find(j => j.id === rerunBtn.dataset.rerun);
       if (!job?.request) { showToast("Job data not available for re-run."); return; }
-      const newJob = await api.startCampaign(job.request);
-      setTab("overview");
-      await loadJobs();
-      addActivity(`Re-run started: ${newJob.query || "campaign"}`, "success");
-      showToast("Campaign re-run started.");
+      await prefillCampaignForm(job.request);
+      showToast("Settings copied to New Campaign. Edit anything, then click Run.");
       return;
     }
   } catch (err) {

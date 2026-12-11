@@ -1,3 +1,4 @@
+import { aiCheckAvailable } from "../utils/aiRelevance";
 import { Express } from "express";
 import { CFG } from "../config";
 import { getProxyPoolSize } from "../scraper/proxyPool";
@@ -10,6 +11,7 @@ export function registerHealthRoutes(app: Express): void {
       scheduler: true,
       sqlite: true,
       maxCampaignSearches: CFG.MAX_CAMPAIGN_SEARCHES,
+      aiCheck: aiCheckAvailable(),
     });
   });
 }

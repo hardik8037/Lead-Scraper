@@ -6,3 +6,7 @@ storage/exports/*
 storage/*.db
 storage/*.db-*
 storage/linkedin-usage.json
+storage/linkedin-cache.json
+storage/overture/
+storage/keyword-categories.json
+storage/best-cities.json
