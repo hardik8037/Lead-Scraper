@@ -33,7 +33,7 @@ function population(cc, city) {
 }
 
 const out = {};
-const TOP = 30;
+const TOP = Number(process.env.TOP || 100);
 for (const c of Country.getAllCountries()) {
   const cc = c.isoCode;
   const countryAll = [];

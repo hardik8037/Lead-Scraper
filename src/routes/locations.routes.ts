@@ -60,13 +60,15 @@ locationRoutes.get("/cities", (req: Request, res: Response) => {
 });
 
 /** City list of a state: major cities first (population order), then every other city A-Z. */
-export function cityListFor(countryCode: string, stateCode: string): { cities: string[]; prominent: string[] } {
+export function cityListFor(countryCode: string, stateCode: string): { cities: string[]; prominent: string[]; ranked: string[] } {
   let baseList: string[] = [];
   const overrideKey = `${countryCode}_${stateCode.toUpperCase()}`;
 
   // Hand-made list first (curated), else biggest cities by population (scripts/buildTopCities.js).
   // Curated lists are often short (MP has 15), so top them up from the population list to reach 30.
-  baseList = [...new Set([...(PROMINENT_CITIES[overrideKey] || []), ...(TOP_CITIES[overrideKey] || [])])].slice(0, Math.max(30, (PROMINENT_CITIES[overrideKey] || []).length));
+  // TOP_CITIES has up to 100 per state by population: the AI city picker chooses from these.
+  baseList = [...new Set([...(PROMINENT_CITIES[overrideKey] || []), ...(TOP_CITIES[overrideKey] || [])])];
+  const majorCount = Math.max(35, (PROMINENT_CITIES[overrideKey] || []).length);
 
   const allStates = State.getStatesOfCountry(countryCode) || [];
   let matchedState = allStates.find(
@@ -102,7 +104,7 @@ export function cityListFor(countryCode: string, stateCode: string): { cities: s
   }
 
   // Major cities first (auto-selected in the dashboard), then every other city A-Z for search.
-  const prominent = baseList.slice();
+  const prominent = baseList.slice(0, majorCount);
   const finalCities = [...new Set([...baseList, ...clean.sort((x, y) => x.localeCompare(y))])].slice(0, 3000);
-  return { cities: finalCities, prominent };
+  return { cities: finalCities, prominent, ranked: baseList };
 }

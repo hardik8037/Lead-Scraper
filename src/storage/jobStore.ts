@@ -249,17 +249,20 @@ export function updateJob(
   return next;
 }
 
-export function renameJob(id: string, newName: string): ScrapeJob | null {
-  const existing = getJob(id);
-  if (!existing) return null;
-  const nextRequest = { ...existing.request, campaignName: newName };
-  const next = { ...existing, query: newName, request: nextRequest, updatedAt: new Date().toISOString() };
-  db.prepare(`
-    UPDATE jobs SET query = @query, request_json = @request_json, updated_at = @updated_at WHERE id = @id
-  `).run({
-    id, query: next.query, request_json: JSON.stringify(next.request), updated_at: next.updatedAt
-  });
-  return next;
+/** Small SQL update only: getJob() re-merges all leads on a running job, which is slow. */
+export function renameJob(id: string, newName: string): void {
+  db.prepare(`UPDATE jobs SET query = ?, request_json = json_set(request_json, '$.campaignName', ?), updated_at = ? WHERE id = ?`)
+    .run(newName, newName, new Date().toISOString(), id);
+  // Finished job: downloads use the new name too.
+  const slug = newName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "leads";
+  db.prepare(`UPDATE jobs SET result_json = json_replace(result_json, '$.query', ?, '$.downloadName', ?, '$.fullDownloadName', ?)
+    WHERE id = ? AND result_json IS NOT NULL`).run(newName, `${slug}.csv`, `${slug}-full.csv`, id);
+}
+
+/** Current campaign name (it can be renamed while the job runs). */
+export function getCampaignName(id: string): string | undefined {
+  const row = db.prepare("SELECT json_extract(request_json, '$.campaignName') AS n FROM jobs WHERE id = ?").get(id) as { n: string | null } | undefined;
+  return row?.n || undefined;
 }
 
 export function addJobError(id: string, message: string, url?: string): void {

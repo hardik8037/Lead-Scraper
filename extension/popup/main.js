@@ -14,6 +14,7 @@ const state = {
   autoRefresh: true,
   maxCampaignSearches: 10000,
   activityLog: [],       // { time, message, type }
+  renamed: {},           // jobId -> { name, at }
   globalErrorLog: [],    // { jobId, jobName, time, message, url }
   expandedErrors: {},    // jobId → boolean
 };
@@ -604,7 +605,7 @@ const B2B_RE = /software|\bit\b|saas|web|app develop|digital|marketing|seo|adver
 const LOCAL_RE = /restaurant|cafe|bakery|salon|spa|barber|gym|fitness|yoga|plumb|electric|carpent|paint|clean|pest|laundry|tailor|repair|mechanic|garage|tyre|tire|towing|roadside|car wash|dentist|dental|doctor|clinic|hospital|pharmacy|chemist|physio|vet|pet|school|tuition|coaching|daycare|grocery|supermarket|store|shop|boutique|jewel|optical|hotel|guest house|florist|caterer|wedding|photograph|driving school|real estate agent|property dealer|travel agent|courier|hardware/i;
 
 function citiesForKeywords(majors) {
-  return majors.slice(0, 30); // first fill; the AI then swaps in the 30 best for the keywords (pickBestCities)
+  return majors.slice(0, 35); // first fill; the AI then swaps in the 35 best for the keywords (pickBestCities)
 }
 
 let userPickedCities = false; // stop auto-select once the user ticks cities by hand
@@ -624,9 +625,9 @@ async function pickBestCities(manual = false) {
     return;
   }
   const seq = ++bestCitiesSeq;
-  if (note) { note.textContent = "✨ Picking the best cities for your keywords (about 30-40 s per new state)..."; note.classList.remove("hidden"); }
+  if (note) { note.textContent = "✨ Picking the best cities for your keywords (about 20-60 s per new state)..."; note.classList.remove("hidden"); }
   try {
-    const r = await api.bestCities({ keywords: kws, country: cc, states: codes, count: 30 });
+    const r = await api.bestCities({ keywords: kws, country: cc, states: codes, count: 35 });
     if (seq !== bestCitiesSeq || (!manual && userPickedCities)) return;
     state.selectedCities = new Set(codes.flatMap(c => (r.picks || {})[c] || []));
     renderCities();
@@ -1360,7 +1361,16 @@ function stopPolling() {
   state.pollTimer = null;
 }
 
+/** A list requested before a rename finished still has the old name: put the new one back. */
+function applyRenames(jobs, requestedAt) {
+  for (const j of jobs) {
+    const r = state.renamed[j.id];
+    if (r && requestedAt <= r.at) { j.query = r.name; j.request = { ...j.request, campaignName: r.name }; }
+  }
+}
+
 async function loadJobs() {
+  const requestedAt = Date.now();
   const resp = await api.getJobs();
   const jobs = resp.jobs || resp || [];
 
@@ -1381,6 +1391,7 @@ async function loadJobs() {
     return j;
   }));
 
+  applyRenames(detailed, requestedAt);
   state.jobs = detailed;
   updateMetrics();
   buildGlobalErrorLog();
@@ -1737,17 +1748,17 @@ function bind() {
   });
 
   $("pick-top-btn").addEventListener("click", () => {
-    if (categories().length && state.aiCheck) { userPickedCities = false; pickBestCities(true); return; } // best 30 for the keywords
+    if (categories().length && state.aiCheck) { userPickedCities = false; pickBestCities(true); return; } // best 35 for the keywords
     const cc = els["country-select"].value;
     const majors = Array.from(state.selectedStates).flatMap(code => (locationCache.prominent || {})[`${cc}_${code}`] || []);
-    state.selectedCities = new Set(majors.length ? majors.slice(0, 30) : (locationCache.currentCities || []).slice(0, 30));
+    state.selectedCities = new Set(majors.length ? majors.slice(0, 35) : (locationCache.currentCities || []).slice(0, 35));
     renderCities(); updatePlan();
   });
 
   $("pick-all-btn").addEventListener("click", () => {
     const ccAll = els["country-select"].value;
     const majorsAll = Array.from(state.selectedStates).flatMap(code => (locationCache.prominent || {})[`${ccAll}_${code}`] || []);
-    const top30 = majorsAll.length ? majorsAll.slice(0, 30) : (locationCache.currentCities || []).slice(0, 30);
+    const top30 = majorsAll.length ? majorsAll.slice(0, 35) : (locationCache.currentCities || []).slice(0, 35);
     const stateName = locationCache.currentStateName;
     const items = stateName ? [stateName, ...top30] : top30;
     state.selectedCities = new Set(items);
@@ -2121,25 +2132,35 @@ async function handleJobAction(e) {
       titleContainer.appendChild(cancelBtn);
       input.focus();
       
+      const jobId = state.editingJobId;
+      let finished = false; // Enter, the buttons and leaving the box can all fire; only the first counts
       const finish = async (save) => {
-          if (save) {
-              const newName = input.value.trim();
-              if (newName && newName !== (job?.query || "")) {
-                  titleContainer.innerHTML = '<span style="opacity:0.5;">Saving...</span>';
-                  try {
-                      await api.renameJob(state.editingJobId, newName);
-                      showToast("Job renamed.");
-                  } catch (e) {
-                      showToast(e.message || "Failed to rename.");
-                  }
-              }
+        if (finished) return;
+        finished = true;
+        const newName = input.value.trim();
+        if (save && newName && newName !== plainTitle) {
+          titleContainer.innerHTML = '<span style="opacity:0.5;">Saving...</span>';
+          try {
+            await api.renameJob(jobId, newName);
+            state.renamed[jobId] = { name: newName, at: Date.now() };
+            applyRenames(state.jobs, 0);
+            showToast("Job renamed.");
+          } catch (e) {
+            showToast(e.message || "Failed to rename.");
           }
-          state.editingJobId = null;
-          titleContainer.innerHTML = originalHtml; 
-          await loadJobs(); // Restarts polling and re-renders
+        }
+        if (state.editingJobId === jobId) state.editingJobId = null;
+        titleContainer.innerHTML = originalHtml;
+        renderActiveJobs(); // show the new name in both lists right away
+        renderJobsList();
+        await loadJobs().catch(() => {}); // restarts polling
       };
-      
+
       input.addEventListener("keydown", e => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); });
+      // Clicking anywhere else (another tab, another job) saves; keep focus when pressing the two buttons.
+      for (const b of [saveBtn, cancelBtn]) b.addEventListener("mousedown", e => e.preventDefault());
+      // Short delay so the click that took the focus still reaches its button before the list is redrawn.
+      input.addEventListener("blur", () => setTimeout(() => { if (document.hasFocus()) finish(true); }, 250));
       saveBtn.addEventListener("click", () => finish(true));
       cancelBtn.addEventListener("click", () => finish(false));
       return;

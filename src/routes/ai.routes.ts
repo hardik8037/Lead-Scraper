@@ -10,7 +10,7 @@ export function registerAiRoutes(app: Express): void {
     const keywords: string[] = (Array.isArray(b.keywords) ? b.keywords : String(b.keywords || "").split(/[\n,]/)).map(String).slice(0, 30);
     const country = String(b.country || "").toUpperCase();
     const states: string[] = (Array.isArray(b.states) ? b.states : []).map(String).slice(0, 40);
-    const count = Math.min(60, Math.max(1, Number(b.count) || 30));
+    const count = Math.min(60, Math.max(1, Number(b.count) || 35));
     if (!country || !states.length) { res.status(400).json({ error: "country and states are required." }); return; }
     const picks: Record<string, string[]> = {};
     let ai = false;

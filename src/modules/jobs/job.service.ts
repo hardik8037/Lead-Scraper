@@ -24,7 +24,7 @@ import {
   insertJob,
   isPauseRequested,
   isSkipRequested,
-  isEnrichmentSkipped,
+  isEnrichmentSkipped, getCampaignName,
   listRecoverableJobs,
   pruneJobs,
   saveResumeState,
@@ -663,7 +663,8 @@ async function runJobInCountry(jobId: string, baseUrl: string, resumeState?: Pau
       },
     });
 
-    const result = await buildResult(finalRows, enrichedCount, freshJob.request, runs, baseUrl);
+    const named = { ...freshJob.request, campaignName: getCampaignName(jobId) }; // may have been renamed while running
+    const result = await buildResult(finalRows, enrichedCount, named, runs, baseUrl);
     saveResumeState(jobId, null);
 
     const warn = [
