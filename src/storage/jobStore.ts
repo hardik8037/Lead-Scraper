@@ -249,10 +249,11 @@ export function updateJob(
   return next;
 }
 
-/** Small SQL update only: getJob() re-merges all leads on a running job, which is slow. */
+/** Small SQL update only: getJob() re-merges all leads on a running job, which is slow.
+ *  updated_at stays as it is: the job list is sorted by it, so a rename must not move the job to the top. */
 export function renameJob(id: string, newName: string): void {
-  db.prepare(`UPDATE jobs SET query = ?, request_json = json_set(request_json, '$.campaignName', ?), updated_at = ? WHERE id = ?`)
-    .run(newName, newName, new Date().toISOString(), id);
+  db.prepare(`UPDATE jobs SET query = ?, request_json = json_set(request_json, '$.campaignName', ?) WHERE id = ?`)
+    .run(newName, newName, id);
   // Finished job: downloads use the new name too.
   const slug = newName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "leads";
   db.prepare(`UPDATE jobs SET result_json = json_replace(result_json, '$.query', ?, '$.downloadName', ?, '$.fullDownloadName', ?)
