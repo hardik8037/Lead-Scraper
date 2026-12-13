@@ -191,6 +191,27 @@ MAX_CAMPAIGN_SEARCHES=250
 
 ---
 
+## AI setup (optional, free)
+
+The AI features use NVIDIA's free API. Each user needs their own key, and `.env` is never committed.
+
+1. Go to [build.nvidia.com](https://build.nvidia.com), sign in, open any model and click **Get API Key**.
+2. In your `.env`, paste it after `NVIDIA_API_KEY=` (no quotes, no spaces).
+3. Restart the server (`npm run dev` or `npm start`).
+4. Check: `http://127.0.0.1:3030/api/health` shows `"aiCheck": true`.
+
+Optional: `NVIDIA_MODEL=` picks another model (default `nvidia/nemotron-3.5-super-vl-120b-a12b`).
+
+What the key turns on:
+- **Best cities**: picks the 35 best cities per state for your keywords (without a key: biggest cities by population).
+- **✨ Suggest keywords**: local terms and local-language keywords.
+- **🤖 AI quality check**: removes leads that aren't the searched business type. Only name, category, website domain and About text are sent, never phones or emails.
+- **Overture categories**: matches keywords to business categories (without a key: word matching).
+
+The free tier is meant for prototyping and allows about 40 requests a minute; the app spaces its requests to stay under that.
+
+---
+
 ## Local development
 
 ### Install
